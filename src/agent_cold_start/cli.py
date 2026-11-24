@@ -9,11 +9,11 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import math
 from pathlib import Path
 import sys
 import tempfile
 import time
-import uuid
 
 from agent_cold_start import __version__
 from agent_cold_start.evaluator import evaluate as run_evaluate
@@ -52,23 +52,37 @@ def _cmd_start(args: argparse.Namespace) -> int:
         sys.stderr.write(f"Validation error: {err}\n")
         return 1
 
-    # Resolve session file location
-    if args.session_file:
-        session_file = Path(args.session_file).resolve()
-    else:
-        temp_dir = Path(tempfile.gettempdir())
-        session_file = temp_dir / f"acs_session_{uuid.uuid4().hex[:12]}.json"
-
     session_data = {
         "started_at": time.time(),
         "baseline_path": str(Path(args.baseline_path).resolve()),
     }
 
-    try:
-        session_file.write_text(json.dumps(session_data, indent=2), encoding="utf-8")
-    except OSError as err:
-        sys.stderr.write(f"Failed to write session file '{session_file}': {err}\n")
-        return 1
+    # Resolve session file location and write atomically for temp files
+    if args.session_file:
+        session_file = Path(args.session_file).resolve()
+        try:
+            session_file.write_text(json.dumps(session_data, indent=2), encoding="utf-8")
+        except OSError as err:
+            sys.stderr.write(f"Failed to write session file '{session_file}': {err}\n")
+            return 1
+    else:
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                prefix="acs_session_",
+                suffix=".json",
+                delete=False,
+            ) as tmp_f:
+                tmp_path = Path(tmp_f.name).resolve()
+                json.dump(session_data, tmp_f, indent=2)
+            session_file = tmp_path
+        except OSError as err:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+            sys.stderr.write(f"Failed to write session file: {err}\n")
+            return 1
 
     # Anti-Data-Leakage: Output ONLY sanitized questions without time limit
     sanitized_questions = [
@@ -96,55 +110,114 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
     try:
         contract = load_contract(args.baseline_path)
     except SchemaValidationError as err:
-        sys.stderr.write(f"Baseline error: {err}\n")
+        sys.stderr.write(f"Validation error: {err}\n")
         return 1
 
     try:
         submission = load_submission(args.answers_path)
     except SchemaValidationError as err:
-        sys.stderr.write(f"Answers error: {err}\n")
+        sys.stderr.write(f"Validation error: {err}\n")
         return 1
 
-    # Read session file if provided (compute wall-clock delta; cleanup deferred until report success)
+    if args.elapsed is not None:
+        if not math.isfinite(args.elapsed) or args.elapsed < 0:
+            sys.stderr.write(
+                f"Validation error: --elapsed must be a finite number >= 0, got {args.elapsed!r}.\n"
+            )
+            return 1
+
+    repo_root: Path | None = None
+    if args.repo_root is not None:
+        repo_root = Path(args.repo_root)
+        if not repo_root.is_dir():
+            sys.stderr.write(
+                f"Validation error: --repo-root directory not found: {args.repo_root}\n"
+            )
+            return 1
+
+    # Read and validate session file if provided (cleanup deferred until report success)
     session_elapsed: float | None = None
     session_to_unlink: Path | None = None
-    if args.session_file:
+    has_session_file = args.session_file is not None
+    if has_session_file:
         session_path = Path(args.session_file).resolve()
-        if session_path.is_file():
-            try:
-                session_data = json.loads(session_path.read_text(encoding="utf-8"))
-                started_at = session_data.get("started_at")
-                if isinstance(started_at, (int, float)):
-                    session_elapsed = max(0.0, time.time() - float(started_at))
-            except (json.JSONDecodeError, OSError):
-                pass
+        if not session_path.is_file():
+            sys.stderr.write(
+                f"Validation error: Session file not found: {args.session_file}\n"
+            )
+            return 1
 
-            # Track session file for cleanup if it resides in OS temp dir
-            temp_dir = Path(tempfile.gettempdir()).resolve()
-            try:
-                session_path.relative_to(temp_dir)
-                session_to_unlink = session_path
-            except ValueError:
-                session_to_unlink = None
+        try:
+            session_data = json.loads(session_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError) as err:
+            sys.stderr.write(
+                f"Validation error: Cannot read session file '{args.session_file}': {err}\n"
+            )
+            return 1
+
+        if not isinstance(session_data, dict):
+            sys.stderr.write(
+                "Validation error: Session file must contain a JSON object.\n"
+            )
+            return 1
+
+        started_at = session_data.get("started_at")
+        if (
+            not isinstance(started_at, (int, float))
+            or isinstance(started_at, bool)
+            or not math.isfinite(started_at)
+        ):
+            sys.stderr.write(
+                "Validation error: Session file missing valid finite 'started_at' timestamp.\n"
+            )
+            return 1
+
+        session_baseline = session_data.get("baseline_path")
+        expected_baseline = Path(args.baseline_path).resolve()
+        if (
+            not isinstance(session_baseline, str)
+            or not session_baseline.strip()
+            or Path(session_baseline).resolve() != expected_baseline
+        ):
+            sys.stderr.write(
+                "Validation error: Session file 'baseline_path' does not match evaluation contract.\n"
+            )
+            return 1
+
+        delta = time.time() - float(started_at)
+        if delta < 0:
+            sys.stderr.write(
+                f"Warning: Negative clock delta ({delta:.2f}s) in session file; ignoring session elapsed time.\n"
+            )
+            session_elapsed = None
+        else:
+            session_elapsed = delta
+
+        # Track validated session file for cleanup only if it resides in OS temp dir
+        temp_dir = Path(tempfile.gettempdir()).resolve()
+        try:
+            session_path.relative_to(temp_dir)
+            session_to_unlink = session_path
+        except ValueError:
+            session_to_unlink = None
 
     # Resolve elapsed_seconds priority:
     # 1. Explicit --elapsed flag
-    # 2. submission.elapsed_seconds (if not None)
-    # 3. Wall-clock delta from session file
+    # 2. --session-file wall-clock delta (authoritative over self-reported JSON)
+    # 3. submission.elapsed_seconds (if not None)
     # 4. None
     resolved_elapsed: float | None = None
     if args.elapsed is not None:
-        resolved_elapsed = max(0.0, float(args.elapsed))
+        resolved_elapsed = float(args.elapsed)
+    elif has_session_file:
+        resolved_elapsed = session_elapsed
     elif submission.elapsed_seconds is not None:
         resolved_elapsed = submission.elapsed_seconds
-    elif session_elapsed is not None:
-        resolved_elapsed = session_elapsed
 
     if resolved_elapsed != submission.elapsed_seconds:
         submission = dataclasses.replace(submission, elapsed_seconds=resolved_elapsed)
 
-    repo_root = Path(args.repo_root) if args.repo_root else None
-    report = run_evaluate(contract, submission, repo_root=repo_root)
+    report = run_evaluate(contract, submission, repo_root=repo_root, strict=args.strict)
 
     if args.format == "json":
         print(format_json_report(report))

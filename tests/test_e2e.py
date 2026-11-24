@@ -83,3 +83,58 @@ def test_end_to_end_cli_lifecycle(tmp_path: Path, capsys: pytest.CaptureFixture[
     # 4. Step 4: Verify zero repository pollution
     current_tmp_files = {p.relative_to(tmp_path) for p in tmp_path.rglob("*")}
     assert current_tmp_files == initial_tmp_files
+
+
+def test_end_to_end_session_file_timing_without_elapsed_in_answers(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify start -> evaluate derives elapsed_seconds from session_file and blocks replay."""
+    repo_root = Path(__file__).resolve().parent.parent
+    eval_path = repo_root / "examples/basic/eval.json"
+    answers_data = json.loads((repo_root / "examples/basic/answers.json").read_text(encoding="utf-8"))
+    answers_data.pop("elapsed_seconds", None)
+
+    no_elapsed_answers = tmp_path / "answers_no_elapsed.json"
+    no_elapsed_answers.write_text(json.dumps(answers_data), encoding="utf-8")
+
+    (tmp_path / "src/agent_cold_start").mkdir(parents=True)
+    (tmp_path / "src/agent_cold_start/backends.py").write_text("# backends", encoding="utf-8")
+    (tmp_path / "src/agent_cold_start/cli.py").write_text("# cli", encoding="utf-8")
+    (tmp_path / "skill/cold-start-test").mkdir(parents=True)
+    (tmp_path / "skill/cold-start-test/SKILL.md").write_text("# skill", encoding="utf-8")
+
+    assert main(["start", str(eval_path)]) == 0
+    session_file = json.loads(capsys.readouterr().out)["session_file"]
+
+    eval_code = main([
+        "evaluate",
+        str(eval_path),
+        str(no_elapsed_answers),
+        "--repo-root",
+        str(tmp_path),
+        "--session-file",
+        session_file,
+        "--format",
+        "json",
+    ])
+    assert eval_code == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["health_status"] == "HEALTHY"
+    assert report["elapsed_seconds"] is not None
+    assert report["elapsed_seconds"] >= 0.0
+    assert report["time_adjustment"] == 3.0
+    assert not Path(session_file).exists()
+
+    # Replaying consumed session_file must fail fast
+    replay_code = main([
+        "evaluate",
+        str(eval_path),
+        str(no_elapsed_answers),
+        "--repo-root",
+        str(tmp_path),
+        "--session-file",
+        session_file,
+    ])
+    assert replay_code == 1
+    assert "Session file not found" in capsys.readouterr().err

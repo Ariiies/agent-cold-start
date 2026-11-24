@@ -1,4 +1,4 @@
-# Progress — `agent-cold-start` (MVP v0.1.0)
+# Progress — `agent-cold-start` (v0.2.0)
 
 **Goal:** Build a lightweight, language-agnostic CLI and agent skill to evaluate how well an AI agent understands a repository in ≤ 180 seconds, powered by `yeny` as the default similarity backend.
 

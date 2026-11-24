@@ -274,12 +274,18 @@ def test_cli_evaluate_healthy_returns_zero(
 def test_cli_evaluate_degraded_returns_zero_default(
     sample_contract_path: Path,
     degraded_answers_path: Path,
+    tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    (tmp_path / "src/agent_cold_start").mkdir(parents=True)
+    (tmp_path / "src/agent_cold_start/backends.py").write_text("# backends", encoding="utf-8")
+
     code = main([
         "evaluate",
         str(sample_contract_path),
         str(degraded_answers_path),
+        "--repo-root",
+        str(tmp_path),
     ])
     # Default returns 0 for DEGRADED
     assert code == 0
@@ -290,18 +296,54 @@ def test_cli_evaluate_degraded_returns_zero_default(
 def test_cli_evaluate_degraded_strict_flag_returns_one(
     sample_contract_path: Path,
     degraded_answers_path: Path,
+    tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    (tmp_path / "src/agent_cold_start").mkdir(parents=True)
+    (tmp_path / "src/agent_cold_start/backends.py").write_text("# backends", encoding="utf-8")
+
     code = main([
         "evaluate",
         str(sample_contract_path),
         str(degraded_answers_path),
+        "--repo-root",
+        str(tmp_path),
         "--strict",
+        "--format",
+        "json",
     ])
-    # --strict returns 1 on DEGRADED
+    # --strict returns 1 on DEGRADED and keeps JSON passed=false consistent
     assert code == 1
     out, _ = capsys.readouterr()
-    assert "Harness Health:   DEGRADED" in out
+    data = json.loads(out)
+    assert data["health_status"] == "DEGRADED"
+    assert data["passed"] is False
+
+
+def test_cli_evaluate_healthy_strict_flag_returns_zero(
+    sample_contract_path: Path,
+    passing_answers_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (tmp_path / "src/agent_cold_start").mkdir(parents=True)
+    (tmp_path / "src/agent_cold_start/backends.py").write_text("# backends", encoding="utf-8")
+
+    code = main([
+        "evaluate",
+        str(sample_contract_path),
+        str(passing_answers_path),
+        "--repo-root",
+        str(tmp_path),
+        "--strict",
+        "--format",
+        "json",
+    ])
+    assert code == 0
+    out, _ = capsys.readouterr()
+    data = json.loads(out)
+    assert data["health_status"] == "HEALTHY"
+    assert data["passed"] is True
 
 
 def test_cli_evaluate_at_risk_returns_one(
@@ -354,12 +396,18 @@ def test_cli_evaluate_invalid_contaminated_returns_one(
 def test_cli_evaluate_json_format(
     sample_contract_path: Path,
     passing_answers_path: Path,
+    tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    (tmp_path / "src/agent_cold_start").mkdir(parents=True)
+    (tmp_path / "src/agent_cold_start/backends.py").write_text("# backends", encoding="utf-8")
+
     code = main([
         "evaluate",
         str(sample_contract_path),
         str(passing_answers_path),
+        "--repo-root",
+        str(tmp_path),
         "--format",
         "json",
     ])
@@ -371,6 +419,7 @@ def test_cli_evaluate_json_format(
     assert "understanding_score" in data
     assert "suspected_contamination" in data
     assert "safety_violations" in data
+    assert "unknown_answer_ids" in data
 
 
 def test_cli_evaluate_session_file_cleanup_on_success(
@@ -379,7 +428,13 @@ def test_cli_evaluate_session_file_cleanup_on_success(
 ) -> None:
     temp_dir = Path(tempfile.gettempdir())
     session_file = temp_dir / "test_session_token_12345.json"
-    session_file.write_text(json.dumps({"started_at": time.time() - 10.0}), encoding="utf-8")
+    session_file.write_text(
+        json.dumps({
+            "started_at": time.time() - 10.0,
+            "baseline_path": str(sample_contract_path.resolve()),
+        }),
+        encoding="utf-8",
+    )
 
     code = main([
         "evaluate",
@@ -398,7 +453,13 @@ def test_cli_evaluate_session_file_preserved_on_failure(
 ) -> None:
     temp_dir = Path(tempfile.gettempdir())
     session_file = temp_dir / "test_session_preserve_token.json"
-    session_file.write_text(json.dumps({"started_at": time.time() - 10.0}), encoding="utf-8")
+    session_file.write_text(
+        json.dumps({
+            "started_at": time.time() - 10.0,
+            "baseline_path": str(sample_contract_path.resolve()),
+        }),
+        encoding="utf-8",
+    )
 
     bad_answers = tmp_path / "bad_answers.json"
     bad_answers.write_text("invalid json content", encoding="utf-8")
@@ -414,3 +475,182 @@ def test_cli_evaluate_session_file_preserved_on_failure(
     # Preserved because evaluation aborted on error
     assert session_file.is_file()
     session_file.unlink(missing_ok=True)
+
+
+def test_cli_evaluate_session_file_precedence_and_elapsed_override(
+    sample_contract_path: Path,
+    passing_answers_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Isolate system temp dir so session_file sits outside gettempdir()
+    isolated_tmp = tmp_path / "sys_tmp"
+    isolated_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(isolated_tmp))
+
+    # passing_answers_path has elapsed_seconds=45.0, but session started 300s ago (overtime)
+    session_file = tmp_path / "custom_session.json"
+    session_file.write_text(
+        json.dumps({
+            "started_at": time.time() - 300.0,
+            "baseline_path": str(sample_contract_path.resolve()),
+        }),
+        encoding="utf-8",
+    )
+
+    code = main([
+        "evaluate",
+        str(sample_contract_path),
+        str(passing_answers_path),
+        "--session-file",
+        str(session_file),
+        "--format",
+        "json",
+    ])
+    assert code == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["elapsed_seconds"] >= 295.0
+    assert data["time_adjustment"] < 0.0
+    # Non-temp custom session file must NOT be unlinked
+    assert session_file.is_file()
+
+    # --elapsed overrides --session-file
+    code2 = main([
+        "evaluate",
+        str(sample_contract_path),
+        str(passing_answers_path),
+        "--session-file",
+        str(session_file),
+        "--elapsed",
+        "25.0",
+        "--format",
+        "json",
+    ])
+    assert code2 == 0
+    data2 = json.loads(capsys.readouterr().out)
+    assert data2["elapsed_seconds"] == 25.0
+    assert data2["time_adjustment"] == 3.0
+
+
+@pytest.mark.parametrize("bad_elapsed", ["-5", "nan", "inf"])
+def test_cli_evaluate_rejects_invalid_elapsed(
+    sample_contract_path: Path,
+    passing_answers_path: Path,
+    bad_elapsed: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code = main([
+        "evaluate",
+        str(sample_contract_path),
+        str(passing_answers_path),
+        "--elapsed",
+        bad_elapsed,
+    ])
+    assert code == 1
+    assert "Validation error:" in capsys.readouterr().err
+
+
+def test_cli_evaluate_rejects_invalid_repo_root(
+    sample_contract_path: Path,
+    passing_answers_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code = main([
+        "evaluate",
+        str(sample_contract_path),
+        str(passing_answers_path),
+        "--repo-root",
+        str(tmp_path / "does_not_exist"),
+    ])
+    assert code == 1
+    assert "Validation error: --repo-root directory not found" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "not json",
+        "[]",
+        json.dumps({"baseline_path": "placeholder"}),
+        json.dumps({"started_at": True, "baseline_path": "placeholder"}),
+        json.dumps({"started_at": 100.0}),
+        json.dumps({"started_at": 100.0, "baseline_path": "/other/eval.json"}),
+    ],
+)
+def test_cli_evaluate_rejects_invalid_session_files(
+    sample_contract_path: Path,
+    passing_answers_path: Path,
+    tmp_path: Path,
+    payload: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    temp_dir = Path(tempfile.gettempdir())
+    bad_session = temp_dir / "invalid_test_session.json"
+    bad_session.write_text(
+        payload.replace("placeholder", str(sample_contract_path.resolve())),
+        encoding="utf-8",
+    )
+    try:
+        code = main([
+            "evaluate",
+            str(sample_contract_path),
+            str(passing_answers_path),
+            "--session-file",
+            str(bad_session),
+        ])
+        assert code == 1
+        assert "Validation error:" in capsys.readouterr().err
+        # Invalid temp file must NOT be unlinked
+        assert bad_session.is_file()
+    finally:
+        bad_session.unlink(missing_ok=True)
+
+
+def test_cli_evaluate_rejects_missing_or_replayed_session_file(
+    sample_contract_path: Path,
+    passing_answers_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code = main([
+        "evaluate",
+        str(sample_contract_path),
+        str(passing_answers_path),
+        "--session-file",
+        str(tmp_path / "missing_session.json"),
+    ])
+    assert code == 1
+    assert "Session file not found" in capsys.readouterr().err
+
+
+def test_cli_evaluate_negative_clock_skew_warns_and_neutralizes_bonus(
+    sample_contract_path: Path,
+    passing_answers_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    session_file = tmp_path / "future_session.json"
+    session_file.write_text(
+        json.dumps({
+            "started_at": time.time() + 120.0,
+            "baseline_path": str(sample_contract_path.resolve()),
+        }),
+        encoding="utf-8",
+    )
+    code = main([
+        "evaluate",
+        str(sample_contract_path),
+        str(passing_answers_path),
+        "--session-file",
+        str(session_file),
+        "--format",
+        "json",
+    ])
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "Warning: Negative clock delta" in captured.err
+    data = json.loads(captured.out)
+    assert data["elapsed_seconds"] is None
+    assert data["time_adjustment"] == 0.0

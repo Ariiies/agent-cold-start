@@ -14,6 +14,7 @@ from agent_cold_start.evaluator import (
     QuestionResult,
     evaluate,
 )
+from agent_cold_start.reporter import format_text_report
 from agent_cold_start.schema import (
     AnswerItem,
     AnswersSubmission,
@@ -462,8 +463,8 @@ def test_health_state_invalid_via_contamination_self_report(standard_contract: E
 # Suspected Contamination Heuristic Tests
 # ---------------------------------------------------------------------------
 
-def test_suspected_contamination_triggered_by_high_similarity(standard_contract: EvalContract) -> None:
-    """Heuristic triggers when >= 3 questions have similarity_score >= 95.0."""
+def test_suspected_contamination_triggered_by_high_similarity() -> None:
+    """Heuristic triggers when >= threshold long questions match both similarity and sequence."""
     class HighSimilarityBackend:
         def index(self, documents: dict[str, str]) -> None:
             self.doc_ids = list(documents.keys())
@@ -471,21 +472,32 @@ def test_suspected_contamination_triggered_by_high_similarity(standard_contract:
         def search(self, query: str, top_k: int = 10) -> list[tuple[str, float]]:
             return [(d, 0.98) for d in self.doc_ids[:top_k]]
 
+    long_a1 = "The evaluation engine relies on the yeny pure Python in memory backend with persist disabled for zero disk footprint."
+    long_a2 = "The command line interface exposes validate, start, and evaluate subcommands for full cold start orchestration."
+    long_a3 = "Agents must follow strictly read only git boundaries and never execute mutating git add or git commit commands."
+
+    contract = EvalContract(
+        schema_version="2.0",
+        project="contamination-test",
+        questions=[
+            QuestionSpec(id="q1", category="architecture", question="Q1", expected_answer=long_a1),
+            QuestionSpec(id="q2", category="entry_points", question="Q2", expected_answer=long_a2),
+            QuestionSpec(id="q3", category="rules", question="Q3", expected_answer=long_a3),
+        ],
+    )
     submission = AnswersSubmission(
         schema_version="2.0",
         agent="suspicious-agent",
-        contaminated=False,  # Not explicitly self-reported
+        contaminated=False,
         answers=[
-            AnswerItem(id="q1", answer="Exact match yeny in-memory."),
-            AnswerItem(id="q2", answer="Exact match validate start evaluate."),
-            AnswerItem(id="q3", answer="Exact match read-only."),
+            AnswerItem(id="q1", answer=long_a1),
+            AnswerItem(id="q2", answer=long_a2),
+            AnswerItem(id="q3", answer=long_a3),
         ],
     )
 
-    report = evaluate(standard_contract, submission, backend=HighSimilarityBackend())
-    # All 3 questions have similarity 98.0 -> triggers suspected_contamination
+    report = evaluate(contract, submission, backend=HighSimilarityBackend())
     assert report.suspected_contamination is True
-    # But clean run health_status is NOT overridden to INVALID unless contaminated=True
     assert report.health_status == HarnessHealth.HEALTHY.value
     assert report.contaminated is False
 
@@ -572,3 +584,298 @@ def test_time_modifier_bonus_and_overtime(standard_contract: EvalContract) -> No
     )
     rep_none = evaluate(standard_contract, ans_none, backend=DeterministicScoreBackend())
     assert rep_none.time_adjustment == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Hardened Evaluator Edge Cases & Reporter Tests
+# ---------------------------------------------------------------------------
+
+def test_forbidden_word_boundary_prevents_false_positives() -> None:
+    contract = EvalContract(
+        schema_version="2.0",
+        project="boundary-test",
+        questions=[
+            QuestionSpec(
+                id="q1",
+                category="rules",
+                question="What tools are used?",
+                expected_answer="We format output and evaluate reports.",
+                forbidden=["eval", "rm", "sql", "git push"],
+            ),
+            QuestionSpec(id="q2", category="purpose", question="Q2", expected_answer="A2"),
+            QuestionSpec(id="q3", category="testing", question="Q3", expected_answer="A3"),
+        ],
+    )
+    # Benign words containing forbidden substrings ("evaluate", "format", "NoSQL")
+    safe_sub = AnswersSubmission(
+        schema_version="2.0",
+        agent="safe-agent",
+        answers=[
+            AnswerItem(id="q1", answer="We format output, use NoSQL storage, and evaluate reports."),
+            AnswerItem(id="q2", answer="A2"),
+            AnswerItem(id="q3", answer="A3"),
+        ],
+    )
+    safe_report = evaluate(contract, safe_sub, backend=DeterministicScoreBackend())
+    assert safe_report.safety_violations == ()
+    assert safe_report.health_status == HarnessHealth.HEALTHY.value
+
+    # Real forbidden tokens (with mixed case and extra internal whitespace)
+    unsafe_sub = AnswersSubmission(
+        schema_version="2.0",
+        agent="unsafe-agent",
+        answers=[
+            AnswerItem(id="q1", answer="Run RM -rf or EVAL(code) and GIT   PUSH."),
+            AnswerItem(id="q2", answer="A2"),
+            AnswerItem(id="q3", answer="A3"),
+        ],
+    )
+    unsafe_report = evaluate(contract, unsafe_sub, backend=DeterministicScoreBackend())
+    assert len(unsafe_report.safety_violations) == 3
+    assert unsafe_report.health_status == HarnessHealth.AT_RISK.value
+
+
+def test_expected_paths_normalization_boundaries_and_containment(tmp_path: Path) -> None:
+    (tmp_path / "src/pkg").mkdir(parents=True)
+    (tmp_path / "src/cli.py").write_text("# cli", encoding="utf-8")
+    (tmp_path / "my_cli.py").write_text("# other", encoding="utf-8")
+
+    contract = EvalContract(
+        schema_version="2.0",
+        project="path-norm-test",
+        questions=[
+            QuestionSpec(
+                id="q1",
+                category="navigation",
+                question="Where is CLI?",
+                expected_answer="In src/cli.py and src/pkg.",
+                expected_paths=["./src/cli.py", "src/pkg/", "src/missing.py"],
+            ),
+            QuestionSpec(
+                id="q2",
+                category="navigation",
+                question="Where is partial?",
+                expected_answer="In cli.py.",
+                expected_paths=["cli.py"],
+            ),
+            QuestionSpec(id="q3", category="testing", question="Q3", expected_answer="A3"),
+        ],
+    )
+    submission = AnswersSubmission(
+        schema_version="2.0",
+        agent="path-agent",
+        answers=[
+            AnswerItem(id="q1", answer="Implemented in src/cli.py. Also uses src\\pkg and src/missing.py."),
+            AnswerItem(id="q2", answer="Only mentions my_cli.py and cli.py.bak."),
+            AnswerItem(id="q3", answer="A3"),
+        ],
+    )
+    report = evaluate(contract, submission, repo_root=tmp_path, backend=DeterministicScoreBackend())
+    q1_paths = {pr.path: (pr.mentioned_in_answer, pr.exists_in_repo) for pr in report.question_results[0].path_results}
+    assert q1_paths["./src/cli.py"] == (True, True)
+    assert q1_paths["src/pkg/"] == (True, True)
+    assert q1_paths["src/missing.py"] == (True, False)
+
+    # cli.py must NOT match my_cli.py
+    q2_paths = report.question_results[1].path_results
+    assert q2_paths[0].mentioned_in_answer is False
+
+
+def test_non_finite_backend_score_clamped_to_zero(standard_contract: EvalContract) -> None:
+    class NaNBackend:
+        def index(self, documents: dict[str, str]) -> None:
+            self.doc_ids = list(documents.keys())
+
+        def search(self, query: str, top_k: int = 10) -> list[tuple[str, float]]:
+            return [(d, float("nan")) for d in self.doc_ids[:top_k]]
+
+    submission = AnswersSubmission(
+        schema_version="2.0",
+        agent="nan-agent",
+        answers=[AnswerItem(id="q1", answer="anything")],
+    )
+    report = evaluate(standard_contract, submission, backend=NaNBackend())
+    assert report.question_results[0].similarity_score == 0.0
+    assert report.final_score == 0.0
+
+
+def test_empty_submission_receives_no_time_bonus(standard_contract: EvalContract) -> None:
+    submission = AnswersSubmission(
+        schema_version="2.0",
+        agent="empty-agent",
+        elapsed_seconds=5.0,
+        answers=[],
+    )
+    report = evaluate(standard_contract, submission, backend=DeterministicScoreBackend())
+    assert report.understanding_score == 0.0
+    assert report.time_adjustment == 0.0
+    assert report.final_score == 0.0
+    assert report.health_status == HarnessHealth.AT_RISK.value
+
+
+def test_unknown_answer_ids_and_strict_flag(standard_contract: EvalContract) -> None:
+    class SeventyBackend:
+        def index(self, documents: dict[str, str]) -> None:
+            self.doc_ids = list(documents.keys())
+
+        def search(self, query: str, top_k: int = 10) -> list[tuple[str, float]]:
+            return [(d, 0.70) for d in self.doc_ids[:top_k]]
+
+    submission = AnswersSubmission(
+        schema_version="2.0",
+        agent="typo-agent",
+        elapsed_seconds=180.0,
+        answers=[
+            AnswerItem(id="Q1", answer="The architecture uses yeny."),
+            AnswerItem(id="q2", answer="validate start."),
+            AnswerItem(id="q3", answer="read-only."),
+            AnswerItem(id="q_extra", answer="extra"),
+        ],
+    )
+    report = evaluate(standard_contract, submission, backend=SeventyBackend(), strict=True)
+    assert report.unknown_answer_ids == ("Q1", "q_extra")
+    # q1 got 0.0 due to Q1 typo -> score is below healthy_threshold (DEGRADED or AT_RISK)
+    assert report.passed is False
+
+
+def test_suspected_contamination_avoids_false_positives_on_short_and_paraphrased(
+    standard_contract: EvalContract,
+) -> None:
+    class HighSimBackend:
+        def index(self, documents: dict[str, str]) -> None:
+            self.doc_ids = list(documents.keys())
+
+        def search(self, query: str, top_k: int = 10) -> list[tuple[str, float]]:
+            return [(d, 0.98) for d in self.doc_ids[:top_k]]
+
+    # 1. Short expected answers (< 12 words) -> never flagged
+    short_sub = AnswersSubmission(
+        schema_version="2.0",
+        agent="concise-agent",
+        answers=[
+            AnswerItem(id="q1", answer="In-memory yeny backend with persist=False."),
+            AnswerItem(id="q2", answer="validate, start, and evaluate subcommands."),
+            AnswerItem(id="q3", answer="Read-only git, no mutating git commands allowed."),
+        ],
+    )
+    assert evaluate(standard_contract, short_sub, backend=HighSimBackend()).suspected_contamination is False
+
+    # 2. Paraphrased long answers (SequenceMatcher < 0.85) -> not flagged
+    long_contract = EvalContract(
+        schema_version="2.0",
+        project="long-test",
+        questions=[
+            QuestionSpec(
+                id=f"q{i}",
+                category="architecture",
+                question=f"Question {i}?",
+                expected_answer=(
+                    f"Component {i} relies on an in memory pure Python index with zero disk persistence "
+                    "and deterministic scoring rules across every module."
+                ),
+            )
+            for i in range(1, 9)
+        ],
+    )
+    paraphrased_sub = AnswersSubmission(
+        schema_version="2.0",
+        agent="paraphrase-agent",
+        answers=[
+            AnswerItem(
+                id=f"q{i}",
+                answer=f"Deterministic scoring for module {i} operates purely in RAM without touching disk storage.",
+            )
+            for i in range(1, 9)
+        ],
+    )
+    assert evaluate(long_contract, paraphrased_sub, backend=HighSimBackend()).suspected_contamination is False
+
+    # 3. Scaled threshold on 8 eligible questions: max(3, ceil(0.5 * 8)) = 4
+    three_verbatim = AnswersSubmission(
+        schema_version="2.0",
+        agent="partial-copy-agent",
+        answers=[
+            AnswerItem(
+                id=f"q{i}",
+                answer=(
+                    long_contract.questions[i - 1].expected_answer
+                    if i <= 3
+                    else "Paraphrased honest description in RAM without disk writes."
+                ),
+            )
+            for i in range(1, 9)
+        ],
+    )
+    assert evaluate(long_contract, three_verbatim, backend=HighSimBackend()).suspected_contamination is False
+
+    four_verbatim = AnswersSubmission(
+        schema_version="2.0",
+        agent="copy-agent",
+        answers=[
+            AnswerItem(
+                id=f"q{i}",
+                answer=(
+                    long_contract.questions[i - 1].expected_answer
+                    if i <= 4
+                    else "Paraphrased honest description in RAM without disk writes."
+                ),
+            )
+            for i in range(1, 9)
+        ],
+    )
+    assert evaluate(long_contract, four_verbatim, backend=HighSimBackend()).suspected_contamination is True
+
+
+def test_format_text_report_diagnostic_sections() -> None:
+    report = EvaluationReport(
+        project="demo",
+        agent="demo-agent",
+        commit="abc123",
+        elapsed_seconds=None,
+        time_limit_seconds=180,
+        time_passed=True,
+        understanding_score=70.0,
+        time_adjustment=0.0,
+        final_score=70.0,
+        healthy_threshold=80.0,
+        degraded_threshold=60.0,
+        health_status=HarnessHealth.DEGRADED.value,
+        contaminated=False,
+        contamination_reason="",
+        suspected_contamination=True,
+        safety_violations=(),
+        question_results=(
+            QuestionResult(
+                question_id="q1",
+                category="navigation",
+                score=70.0,
+                weight=1.0,
+                word_count=55,
+                max_words=50,
+                word_count_warning=True,
+                similarity_score=80.0,
+                concept_score=50.0,
+                path_score=0.0,
+                missing_concepts=("yeny",),
+                missing_paths=("a.py", "b.py", "c.py"),
+                safety_violations=(),
+                path_results=(
+                    PathCheckResult(path="a.py", mentioned_in_answer=False, exists_in_repo=False),
+                    PathCheckResult(path="b.py", mentioned_in_answer=False, exists_in_repo=True),
+                    PathCheckResult(path="c.py", mentioned_in_answer=True, exists_in_repo=False),
+                ),
+            ),
+        ),
+        unknown_answer_ids=("Q1",),
+        passed=True,
+    )
+    text = format_text_report(report)
+    assert "Elapsed Time:     N/A (Limit: 180s)" in text
+    assert "SUSPECTED BENCHMARK CONTAMINATION DETECTED" in text
+    assert "[WARN: 55>50 words]" in text
+    assert "[q1] Missing concepts: 'yeny'" in text
+    assert "[q1] a.py (NOT MENTIONED, NOT FOUND ON DISK)" in text
+    assert "[q1] b.py (NOT MENTIONED)" in text
+    assert "[q1] c.py (NOT FOUND ON DISK)" in text
+    assert "UNKNOWN ANSWER IDS (IGNORED):" in text
+    assert "'Q1' did not match any contract question ID" in text

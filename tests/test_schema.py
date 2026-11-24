@@ -7,20 +7,14 @@ from pathlib import Path
 import pytest
 
 from agent_cold_start.schema import (
-    AgentAnswers,
     AnswerItem,
     AnswersSubmission,
-    BaselineEvaluation,
     EvalContract,
     QuestionSpec,
     SchemaValidationError,
     VALID_CATEGORIES,
-    load_answers,
-    load_baseline,
     load_contract,
     load_submission,
-    validate_answers_dict,
-    validate_baseline_dict,
     validate_contract_dict,
     validate_submission_dict,
 )
@@ -122,7 +116,6 @@ def test_valid_contract_dict_and_load(tmp_path: Path) -> None:
     file_path.write_text(json.dumps(data), encoding="utf-8")
     loaded = load_contract(file_path)
     assert loaded == contract
-    assert load_baseline(file_path) == contract
 
 
 def test_valid_submission_dict_and_load(tmp_path: Path) -> None:
@@ -142,7 +135,6 @@ def test_valid_submission_dict_and_load(tmp_path: Path) -> None:
     file_path.write_text(json.dumps(data), encoding="utf-8")
     loaded = load_submission(file_path)
     assert loaded == submission
-    assert load_answers(file_path) == submission
 
 
 def test_valid_submission_optional_fields() -> None:
@@ -394,3 +386,75 @@ def test_load_submission_malformed_json(tmp_path: Path) -> None:
     bad_file.write_text("{bad json", encoding="utf-8")
     with pytest.raises(SchemaValidationError, match="Malformed JSON"):
         load_submission(bad_file)
+
+
+# ---------------------------------------------------------------------------
+# Hardened Validation Tests (Finite Numbers, Stripping, Path Traversal)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("bad_num", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_numbers_rejected(bad_num: float) -> None:
+    contract = sample_contract_dict()
+    contract["questions"][0]["weight"] = bad_num
+    with pytest.raises(SchemaValidationError, match="weight must be a number > 0"):
+        validate_contract_dict(contract)
+
+    contract2 = sample_contract_dict()
+    contract2["healthy_threshold"] = bad_num
+    with pytest.raises(SchemaValidationError, match="must be numbers"):
+        validate_contract_dict(contract2)
+
+    sub = sample_submission_dict()
+    sub["elapsed_seconds"] = bad_num
+    with pytest.raises(SchemaValidationError, match="elapsed_seconds must be >= 0"):
+        validate_submission_dict(sub)
+
+
+@pytest.mark.parametrize("bad_elapsed", [-1, -0.1, True, False, "10"])
+def test_submission_invalid_elapsed_seconds(bad_elapsed: object) -> None:
+    sub = sample_submission_dict()
+    sub["elapsed_seconds"] = bad_elapsed
+    with pytest.raises(SchemaValidationError, match="elapsed_seconds must be >= 0"):
+        validate_submission_dict(sub)
+
+
+def test_whitespace_stripped_before_duplicate_checks() -> None:
+    contract = sample_contract_dict()
+    contract["questions"][0]["id"] = " q1 "
+    contract["questions"][0]["key_concepts"] = [" yeny "]
+    contract["questions"][0]["forbidden"] = [" sqlite "]
+    contract["questions"][0]["expected_paths"] = [" src/agent_cold_start/backends.py "]
+    parsed = validate_contract_dict(contract)
+    assert parsed.questions[0].id == "q1"
+    assert parsed.questions[0].key_concepts == ["yeny"]
+    assert parsed.questions[0].forbidden == ["sqlite"]
+    assert parsed.questions[0].expected_paths == ["src/agent_cold_start/backends.py"]
+
+    # Duplicate after stripping must fail
+    contract_dup = sample_contract_dict()
+    contract_dup["questions"][1]["id"] = " q1 "
+    with pytest.raises(SchemaValidationError, match="Duplicate question ID"):
+        validate_contract_dict(contract_dup)
+
+    sub_dup = sample_submission_dict()
+    sub_dup["answers"][1]["id"] = " q1 "
+    with pytest.raises(SchemaValidationError, match="Duplicate answer ID"):
+        validate_submission_dict(sub_dup)
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        "/etc/passwd",
+        "C:\\Windows\\System32",
+        "C:/Windows/System32",
+        "../outside.py",
+        "src/../../secret.py",
+        "..\\outside.py",
+    ],
+)
+def test_expected_paths_rejects_absolute_and_traversal(bad_path: str) -> None:
+    contract = sample_contract_dict()
+    contract["questions"][0]["expected_paths"] = [bad_path]
+    with pytest.raises(SchemaValidationError):
+        validate_contract_dict(contract)

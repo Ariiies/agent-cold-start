@@ -117,7 +117,11 @@ def format_text_report(report: EvaluationReport) -> str:
     path_gaps: list[str] = []
     for qr in report.question_results:
         for pr in qr.path_results:
-            if not pr.mentioned_in_answer:
+            if not pr.mentioned_in_answer and not pr.exists_in_repo:
+                path_gaps.append(
+                    f"[{qr.question_id}] {pr.path} (NOT MENTIONED, NOT FOUND ON DISK)"
+                )
+            elif not pr.mentioned_in_answer:
                 path_gaps.append(f"[{qr.question_id}] {pr.path} (NOT MENTIONED)")
             elif not pr.exists_in_repo:
                 path_gaps.append(f"[{qr.question_id}] {pr.path} (NOT FOUND ON DISK)")
@@ -127,6 +131,13 @@ def format_text_report(report: EvaluationReport) -> str:
         lines.append("NAVIGATION / PATH GAPS:")
         for gap in path_gaps:
             lines.append(f"  - {gap}")
+
+    # 4. Actionable Section: UNKNOWN ANSWER IDS
+    if report.unknown_answer_ids:
+        lines.append("-" * 72)
+        lines.append("UNKNOWN ANSWER IDS (IGNORED):")
+        for uid in report.unknown_answer_ids:
+            lines.append(f"  - {uid!r} did not match any contract question ID")
 
     lines.append("=" * 72)
     lines.append(f"Harness Health: {report.health_status} (Final Score: {report.final_score:.2f}%)")

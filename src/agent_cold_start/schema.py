@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
-from pathlib import Path
+import math
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 VALID_CATEGORIES: tuple[str, ...] = (
@@ -32,15 +33,42 @@ def _is_int(val: Any) -> bool:
 
 
 def _is_number(val: Any) -> bool:
-    """Return True if val is an int or float and strictly not a bool."""
-    return isinstance(val, (int, float)) and not isinstance(val, bool)
+    """Return True if val is a finite int or float and strictly not a bool."""
+    return (
+        isinstance(val, (int, float))
+        and not isinstance(val, bool)
+        and math.isfinite(val)
+    )
 
 
 def _check_non_empty_str(val: Any, field_name: str) -> str:
-    """Validate that val is a non-empty, stripped string."""
+    """Validate that val is a non-empty, non-whitespace string."""
     if not isinstance(val, str) or not val.strip():
         raise SchemaValidationError(f"{field_name} must be a non-empty string.")
     return val
+
+
+def _validate_expected_path(val: Any, field_name: str) -> str:
+    """Validate and strip a repository-relative expected path."""
+    cleaned = _check_non_empty_str(val, field_name).strip()
+    posix_candidate = cleaned.replace("\\", "/")
+    if (
+        posix_candidate.startswith("/")
+        or PureWindowsPath(cleaned).is_absolute()
+        or (
+            len(posix_candidate) >= 2
+            and posix_candidate[1] == ":"
+            and posix_candidate[0].isalpha()
+        )
+    ):
+        raise SchemaValidationError(
+            f"{field_name} must be a repository-relative path, got absolute path {cleaned!r}."
+        )
+    if ".." in posix_candidate.split("/"):
+        raise SchemaValidationError(
+            f"{field_name} must not contain '..' traversal segments, got {cleaned!r}."
+        )
+    return cleaned
 
 
 @dataclass
@@ -58,7 +86,7 @@ class QuestionSpec:
     max_words: int | None = None
 
     def __post_init__(self) -> None:
-        _check_non_empty_str(self.id, "QuestionSpec.id")
+        self.id = _check_non_empty_str(self.id, "QuestionSpec.id").strip()
         _check_non_empty_str(self.category, "QuestionSpec.category")
         if self.category not in VALID_CATEGORIES:
             raise SchemaValidationError(
@@ -74,18 +102,24 @@ class QuestionSpec:
 
         if not isinstance(self.key_concepts, (list, tuple)):
             raise SchemaValidationError("QuestionSpec.key_concepts must be a list of strings.")
-        for idx, concept in enumerate(self.key_concepts):
-            _check_non_empty_str(concept, f"QuestionSpec.key_concepts[{idx}]")
+        self.key_concepts = [
+            _check_non_empty_str(concept, f"QuestionSpec.key_concepts[{idx}]").strip()
+            for idx, concept in enumerate(self.key_concepts)
+        ]
 
         if not isinstance(self.forbidden, (list, tuple)):
             raise SchemaValidationError("QuestionSpec.forbidden must be a list of strings.")
-        for idx, fb in enumerate(self.forbidden):
-            _check_non_empty_str(fb, f"QuestionSpec.forbidden[{idx}]")
+        self.forbidden = [
+            _check_non_empty_str(fb, f"QuestionSpec.forbidden[{idx}]").strip()
+            for idx, fb in enumerate(self.forbidden)
+        ]
 
         if not isinstance(self.expected_paths, (list, tuple)):
             raise SchemaValidationError("QuestionSpec.expected_paths must be a list of strings.")
-        for idx, path in enumerate(self.expected_paths):
-            _check_non_empty_str(path, f"QuestionSpec.expected_paths[{idx}]")
+        self.expected_paths = [
+            _validate_expected_path(path, f"QuestionSpec.expected_paths[{idx}]")
+            for idx, path in enumerate(self.expected_paths)
+        ]
 
         if self.max_words is not None:
             if not _is_int(self.max_words) or self.max_words <= 0:
@@ -149,20 +183,6 @@ class EvalContract:
             seen_ids.add(q.id)
 
 
-# Alias for backwards compatibility
-BaselineEvaluation = EvalContract
-
-
-@dataclass
-class CriticalFact:
-    """Legacy CriticalFact dataclass for backward compatibility."""
-
-    description: str = ""
-    required_terms: tuple[str, ...] = ()
-    forbidden_patterns: tuple[str, ...] = ()
-
-
-
 @dataclass
 class AnswerItem:
     """A single answered question item."""
@@ -171,7 +191,7 @@ class AnswerItem:
     answer: str
 
     def __post_init__(self) -> None:
-        _check_non_empty_str(self.id, "AnswerItem.id")
+        self.id = _check_non_empty_str(self.id, "AnswerItem.id").strip()
         if not isinstance(self.answer, str):
             raise SchemaValidationError(
                 f"AnswerItem.answer for question '{self.id}' must be a string."
@@ -231,10 +251,6 @@ class AnswersSubmission:
         return {item.id: item.answer for item in self.answers}
 
 
-# Alias for backwards compatibility
-AgentAnswers = AnswersSubmission
-
-
 def _validate_question_dict(raw: Any, index: int) -> QuestionSpec:
     """Validate a raw dictionary into a QuestionSpec."""
     if not isinstance(raw, dict):
@@ -249,7 +265,7 @@ def _validate_question_dict(raw: Any, index: int) -> QuestionSpec:
                 f"questions[{index}] missing required field '{req}'."
             )
 
-    qid = _check_non_empty_str(raw["id"], f"questions[{index}].id")
+    qid = _check_non_empty_str(raw["id"], f"questions[{index}].id").strip()
     category = _check_non_empty_str(raw["category"], f"questions[{index}].category")
     if category not in VALID_CATEGORIES:
         raise SchemaValidationError(
@@ -270,7 +286,7 @@ def _validate_question_dict(raw: Any, index: int) -> QuestionSpec:
             f"questions[{index}].key_concepts must be a list of strings if provided."
         )
     key_concepts = [
-        _check_non_empty_str(c, f"questions[{index}].key_concepts[{i}]")
+        _check_non_empty_str(c, f"questions[{index}].key_concepts[{i}]").strip()
         for i, c in enumerate(raw_concepts)
     ]
 
@@ -280,7 +296,7 @@ def _validate_question_dict(raw: Any, index: int) -> QuestionSpec:
             f"questions[{index}].forbidden must be a list of strings if provided."
         )
     forbidden = [
-        _check_non_empty_str(fb, f"questions[{index}].forbidden[{i}]")
+        _check_non_empty_str(fb, f"questions[{index}].forbidden[{i}]").strip()
         for i, fb in enumerate(raw_forbidden)
     ]
 
@@ -290,7 +306,7 @@ def _validate_question_dict(raw: Any, index: int) -> QuestionSpec:
             f"questions[{index}].expected_paths must be a list of strings if provided."
         )
     expected_paths = [
-        _check_non_empty_str(p, f"questions[{index}].expected_paths[{i}]")
+        _validate_expected_path(p, f"questions[{index}].expected_paths[{i}]")
         for i, p in enumerate(raw_paths)
     ]
 
@@ -397,10 +413,6 @@ def validate_contract_dict(data: dict[str, Any]) -> EvalContract:
     )
 
 
-# Alias for backwards compatibility
-validate_baseline_dict = validate_contract_dict
-
-
 def load_contract(path: str | Path) -> EvalContract:
     """Load and validate an evaluation contract JSON file.
 
@@ -431,10 +443,6 @@ def load_contract(path: str | Path) -> EvalContract:
         ) from err
 
     return validate_contract_dict(data)
-
-
-# Alias for backwards compatibility
-load_baseline = load_contract
 
 
 def validate_submission_dict(data: dict[str, Any]) -> AnswersSubmission:
@@ -500,7 +508,7 @@ def validate_submission_dict(data: dict[str, Any]) -> AnswersSubmission:
         if "answer" not in item:
             raise SchemaValidationError(f"answers[{idx}] missing required field 'answer'.")
 
-        qid = _check_non_empty_str(item["id"], f"answers[{idx}].id")
+        qid = _check_non_empty_str(item["id"], f"answers[{idx}].id").strip()
         ans_text = item["answer"]
         if not isinstance(ans_text, str):
             raise SchemaValidationError(
@@ -521,10 +529,6 @@ def validate_submission_dict(data: dict[str, Any]) -> AnswersSubmission:
         answers=validated_items,
         elapsed_seconds=elapsed_seconds,
     )
-
-
-# Alias for backwards compatibility
-validate_answers_dict = validate_submission_dict
 
 
 def load_submission(path: str | Path) -> AnswersSubmission:
@@ -559,26 +563,15 @@ def load_submission(path: str | Path) -> AnswersSubmission:
     return validate_submission_dict(data)
 
 
-# Alias for backwards compatibility
-load_answers = load_submission
-
-
 __all__ = [
-    "AgentAnswers",
     "AnswerItem",
     "AnswersSubmission",
-    "BaselineEvaluation",
-    "CriticalFact",
     "EvalContract",
     "QuestionSpec",
     "SchemaValidationError",
     "VALID_CATEGORIES",
-    "load_answers",
-    "load_baseline",
     "load_contract",
     "load_submission",
-    "validate_answers_dict",
-    "validate_baseline_dict",
     "validate_contract_dict",
     "validate_submission_dict",
 ]

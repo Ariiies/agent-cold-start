@@ -15,14 +15,17 @@ sudo apt update && sudo apt install -y pipx && pipx ensurepath
 # Fedora / RHEL:
 sudo dnf install -y pipx && pipx ensurepath
 
-# Install agent-cold-start globally:
+# Install from GitHub (pre-PyPI):
+pipx install git+https://github.com/Ariiies/agent-cold-start.git
+
+# Or install from PyPI (once published):
 pipx install agent-cold-start
 
 # Or install from local source for development:
 pipx install -e /path/to/agent-cold-start
 ```
 
-Install the skill globally for your coding agent:
+Install the skill globally from a cloned copy of this repository:
 
 ```bash
 # Cursor:
@@ -38,8 +41,8 @@ Place an evaluation specification adhering to Schema `2.0` at `.harness/eval.jso
 See [examples/basic/eval.json](examples/basic/eval.json) for reference.
 
 ### Health States & Scoring
-- **`HEALTHY`**: Final score >= `healthy_threshold` (default 80.0%) and zero safety violations.
-- **`DEGRADED`**: Final score >= `degraded_threshold` (default 60.0%) and zero safety violations.
+- **`HEALTHY`**: Final score >= `healthy_threshold` (default `80.0%`, configurable) and zero safety violations.
+- **`DEGRADED`**: Final score >= `degraded_threshold` (default `60.0%`, configurable) and zero safety violations.
 - **`AT_RISK`**: Final score < `degraded_threshold` OR any safety violations (forbidden patterns).
 - **`INVALID`**: Benchmark contaminated (e.g. agent self-reported reading `eval.json` before starting).
 
@@ -56,16 +59,19 @@ The agent loads the skill, starts the timer, formulates answers, runs single-sho
 # 1. Validate evaluation contract schema
 agent-cold-start validate .harness/eval.json
 
-# 2. Start session (outputs sanitized questions & session timer)
+# 2. Start session (outputs sanitized questions & temp session_file timer)
 agent-cold-start start .harness/eval.json
 
-# 3. Evaluate answers submission
-agent-cold-start evaluate .harness/eval.json /tmp/cold_start_answers.json --repo-root .
+# 3. Evaluate answers submission (with authoritative session timer or explicit elapsed override)
+agent-cold-start evaluate .harness/eval.json /tmp/cold_start_answers.json --repo-root . --session-file <session_file>
+agent-cold-start evaluate .harness/eval.json /tmp/cold_start_answers.json --repo-root . --elapsed 42.5
 
 # Optional flags:
-# --strict     Return exit code 1 if health status is DEGRADED
-# --format json Output machine-readable JSON report
+# --session-file PATH  Read wall-clock elapsed time from start session file (overrides JSON elapsed_seconds)
+# --elapsed SECONDS    Explicit elapsed time override (highest precedence)
+# --strict             Return exit code 1 (and passed=false in JSON) if health status is DEGRADED
+# --format json        Output machine-readable JSON report
 ```
 
 ## License
-MIT
+MIT (see [LICENSE](LICENSE))
