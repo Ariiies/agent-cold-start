@@ -37,7 +37,8 @@ Configurable defaults (`optimal=90%`, `healthy=80%`, `stable=70%`, `degraded=60%
 ```bash
 agent-cold-start validate .harness/eval.json
 agent-cold-start start .harness/eval.json
-agent-cold-start evaluate .harness/eval.json /tmp/cold_start_answers.json --repo-root . --session-file <path>
-agent-cold-start evaluate .harness/eval.json /tmp/cold_start_answers.json --repo-root . --elapsed 42.0
-agent-cold-start evaluate .harness/eval.json /tmp/cold_start_answers.json --repo-root . --strict --format json
+agent-cold-start evaluate .harness/eval.json <answers_file> --repo-root . --session-file <session_file>
+agent-cold-start evaluate .harness/eval.json <answers_file> --repo-root . --elapsed 42.0
+agent-cold-start evaluate .harness/eval.json <answers_file> --repo-root . --strict --format json
 ```
+`start` prints `session_file` and a session-unique `answers_file`; write answers to it from the same shell. Answers older than the session start are rejected as stale.

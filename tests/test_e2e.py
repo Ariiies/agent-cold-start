@@ -46,6 +46,17 @@ def test_end_to_end_cli_lifecycle(tmp_path: Path, capsys: pytest.CaptureFixture[
     session_file = sanitized["session_file"]
     assert Path(session_file).is_file()
 
+    # Session-scoped answers_file is emitted and persisted in the session JSON
+    answers_file = Path(sanitized["answers_file"])
+    assert answers_file.name.startswith("acs_answers_")
+    assert Path(session_file).name[len("acs_session_"):] == answers_file.name[len("acs_answers_"):]
+    stored = json.loads(Path(session_file).read_text(encoding="utf-8"))
+    assert stored["answers_file"] == str(answers_file)
+    assert not answers_file.exists()
+
+    # Agent writes answers to the exact answers_file AFTER start
+    answers_file.write_text(answers_path.read_text(encoding="utf-8"), encoding="utf-8")
+
     # Verify Anti-Data-Leakage constraints:
     assert "time_limit_seconds" not in sanitized
     assert "expected_answer" not in start_out
@@ -61,7 +72,7 @@ def test_end_to_end_cli_lifecycle(tmp_path: Path, capsys: pytest.CaptureFixture[
     eval_code = main([
         "evaluate",
         str(eval_path),
-        str(answers_path),
+        str(answers_file),
         "--repo-root",
         str(tmp_path),
         "--session-file",
@@ -80,6 +91,7 @@ def test_end_to_end_cli_lifecycle(tmp_path: Path, capsys: pytest.CaptureFixture[
 
     # Verify session file was cleaned up
     assert not Path(session_file).exists()
+    answers_file.unlink(missing_ok=True)
 
     # 4. Step 4: Verify zero repository pollution
     current_tmp_files = {p.relative_to(tmp_path) for p in tmp_path.rglob("*")}
@@ -97,7 +109,6 @@ def test_end_to_end_session_file_timing_without_elapsed_in_answers(
     answers_data.pop("elapsed_seconds", None)
 
     no_elapsed_answers = tmp_path / "answers_no_elapsed.json"
-    no_elapsed_answers.write_text(json.dumps(answers_data), encoding="utf-8")
 
     (tmp_path / "src/agent_cold_start").mkdir(parents=True)
     (tmp_path / "src/agent_cold_start/backends.py").write_text("# backends", encoding="utf-8")
@@ -106,7 +117,10 @@ def test_end_to_end_session_file_timing_without_elapsed_in_answers(
     (tmp_path / "skill/cold-start-test/SKILL.md").write_text("# skill", encoding="utf-8")
 
     assert main(["start", str(eval_path)]) == 0
-    session_file = json.loads(capsys.readouterr().out)["session_file"]
+    start_payload = json.loads(capsys.readouterr().out)
+    session_file = start_payload["session_file"]
+    no_elapsed_answers = Path(start_payload["answers_file"])
+    no_elapsed_answers.write_text(json.dumps(answers_data), encoding="utf-8")
 
     eval_code = main([
         "evaluate",
@@ -139,3 +153,4 @@ def test_end_to_end_session_file_timing_without_elapsed_in_answers(
     ])
     assert replay_code == 1
     assert "Session file not found" in capsys.readouterr().err
+    no_elapsed_answers.unlink(missing_ok=True)

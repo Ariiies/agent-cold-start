@@ -65,15 +65,16 @@ The agent loads the skill, starts the timer, formulates answers, runs single-sho
 # 1. Validate evaluation contract schema
 agent-cold-start validate .harness/eval.json
 
-# 2. Start session (outputs sanitized questions & temp session_file timer)
+# 2. Start session (outputs sanitized questions, session_file timer, and a session-unique answers_file)
 agent-cold-start start .harness/eval.json
 
-# 3. Evaluate answers submission (with authoritative session timer or explicit elapsed override)
-agent-cold-start evaluate .harness/eval.json /tmp/cold_start_answers.json --repo-root . --session-file <session_file>
-agent-cold-start evaluate .harness/eval.json /tmp/cold_start_answers.json --repo-root . --elapsed 42.5
+# 3. Evaluate answers submission (write answers to the answers_file from step 2 using the same shell)
+agent-cold-start evaluate .harness/eval.json <answers_file> --repo-root . --session-file <session_file>
+agent-cold-start evaluate .harness/eval.json <answers_file> --repo-root . --elapsed 42.5
 
 # Optional flags:
-# --session-file PATH  Read wall-clock elapsed time from start session file (overrides JSON elapsed_seconds)
+# --session-file PATH  Read wall-clock elapsed time from start session file (overrides JSON elapsed_seconds);
+#                      answers files older than the session start are rejected as stale
 # --elapsed SECONDS    Explicit elapsed time override (highest precedence)
 # --strict             Return exit code 1 (and passed=false in JSON) if health status is DEGRADED (OPTIMAL/HEALTHY/STABLE pass)
 # --format json        Output machine-readable JSON report

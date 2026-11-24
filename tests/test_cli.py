@@ -251,9 +251,14 @@ def test_cli_start_anti_data_leakage(
         for q in data["questions"]:
             assert set(q.keys()) == {"id", "category", "question", "max_words"}
 
-        # Verify session file was created
+        # Verify session file was created and stores the paired answers_file
         session_file = Path(data["session_file"])
         assert session_file.is_file()
+        assert data["answers_file"].startswith(str(Path(tempfile.gettempdir()).resolve()))
+        assert Path(data["answers_file"]).name.startswith("acs_answers_")
+        stored = json.loads(session_file.read_text(encoding="utf-8"))
+        assert stored["answers_file"] == data["answers_file"]
+        assert not Path(data["answers_file"]).exists()
         session_file.unlink(missing_ok=True)
     finally:
         os.chdir(orig_cwd)
@@ -679,6 +684,51 @@ def test_cli_evaluate_rejects_missing_or_replayed_session_file(
     ])
     assert code == 1
     assert "Session file not found" in capsys.readouterr().err
+
+
+def test_cli_evaluate_rejects_stale_answers_file_and_preserves_session(
+    sample_contract_path: Path,
+    passing_answers_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    started_at = time.time() - 10.0
+    session_file = tmp_path / "stale_check_session.json"
+    session_file.write_text(
+        json.dumps({
+            "started_at": started_at,
+            "baseline_path": str(sample_contract_path.resolve()),
+        }),
+        encoding="utf-8",
+    )
+    # Answers predate the session start by 60s (stale reuse / sandbox write failure)
+    stale_time = started_at - 60.0
+    os.utime(passing_answers_path, (stale_time, stale_time))
+
+    code = main([
+        "evaluate",
+        str(sample_contract_path),
+        str(passing_answers_path),
+        "--session-file",
+        str(session_file),
+    ])
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "predates the session start" in err
+    assert session_file.is_file()
+
+    # Within the 1.0s tolerance is accepted
+    near_time = started_at - 0.5
+    os.utime(passing_answers_path, (near_time, near_time))
+    code_ok = main([
+        "evaluate",
+        str(sample_contract_path),
+        str(passing_answers_path),
+        "--session-file",
+        str(session_file),
+    ])
+    assert code_ok in (0, 1)
+    assert "predates the session start" not in capsys.readouterr().err
 
 
 def test_cli_evaluate_negative_clock_skew_warns_and_neutralizes_bonus(

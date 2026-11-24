@@ -5,28 +5,31 @@ description: Load immediately on "agent-cold-start", "cold-start-test", or "harn
 
 # Autonomous Harness Health Check (Schema v2.0)
 
-Diagnose repository onboarding clarity and harness health end-to-end.
+Follow this protocol exactly. Do not improvise, wander, or add steps.
 
-## Strict Integrity Rules
+## Hard Operational Constraints
 
-1. **Anti-Contamination Gate:** NEVER open, read, cat, or grep `eval.json` or `baseline_evaluation.json` (including inside `.harness/`). Exclude them from all directory reads and searches. If you read or saw either file at ANY point (before loading this skill or mid-run), set `"contaminated": true` in `/tmp/cold_start_answers.json` and submit without gaming answers. All questions must come solely from `agent-cold-start start`.
-2. **Single-Shot Rule:** Run `agent-cold-start evaluate` **EXACTLY ONCE**. Exit code `1` with a printed Harness Health report (`AT_RISK` or `INVALID`) is a valid terminal diagnostic outcome—NEVER edit `/tmp/cold_start_answers.json` and NEVER retry `evaluate`.
+1. **Anti-Contamination Gate:** NEVER open, read, grep, or list the contents of `eval.json` or `baseline_evaluation.json`. Exclude them from every `.harness/` inspection. If you read or saw either file at ANY point (before loading this skill or mid-run), set `"contaminated": true` in your answers JSON. All questions come solely from `agent-cold-start start`.
+2. **Single-Shot Evaluation:** Run `agent-cold-start evaluate` **EXACTLY ONCE**. Exit code `1` with a printed Harness Health report (`AT_RISK` or `INVALID`) is a valid terminal outcome. NEVER edit answers and NEVER re-run `evaluate`.
+3. **Fast, Scoped Execution:** Do NOT run tests, linters, builds, or broad repository crawls. Read only harness docs (`AGENTS.md`, `README.md`, `ARCHITECT*.md`, `.harness/` docs excluding `eval.json`) and the exact source files needed to verify each question. Never modify repository files or run mutating Git commands.
+4. **Same-Shell Write Discipline:** NEVER use a hardcoded `/tmp/cold_start_answers.json` path. NEVER use IDE file-editing tools to write the answers. Write the answers JSON through the **same shell** that runs `agent-cold-start` (`cat <<'EOF' > <answers_file>` or `python3`), to the exact `<answers_file>` returned by `start`, and confirm with `test -s <answers_file>` before `evaluate`.
 
 ## 5-Step Workflow
 
-### 1. Auto-locate & Start
-Unless an explicit path is given, check existence WITHOUT reading contents using `test -f` in priority order: `.harness/eval.json` -> `eval.json` -> `.harness/baseline_evaluation.json` -> `baseline_evaluation.json`. If none exist, stop cleanly and report that no contract was found (never grep the repository).
-Run `start` to initialize the timer and fetch sanitized questions:
+### 1. Locate & Start (Shell Only)
+Check existence WITHOUT reading contents, in this exact order, unless the user gave an explicit path:
+`test -f .harness/eval.json` -> `test -f eval.json` -> `test -f .harness/baseline_evaluation.json` -> `test -f baseline_evaluation.json`.
+If none exists, stop immediately and report that no contract was found (never grep for it). Otherwise run:
 ```bash
 agent-cold-start start <eval_path>
 ```
-Parse stdout JSON for `session_file` and sanitized `questions` (`id`, `category`, `question`, `max_words`).
+Capture `session_file`, `answers_file`, and `questions` (`id`, `category`, `question`, `max_words`) from the stdout JSON.
 
-### 2. Explore
-Read repository documentation (`AGENTS.md`, `README.md`, `ARCHITECT*.md`, `.harness/` docs excluding `eval.json` and `baseline_evaluation.json`) and verify facts against actual code. Never modify files or run mutating Git commands (`git add`, `git commit`, `git push`).
+### 2. Targeted Exploration
+Read harness docs first, then open only the specific code paths required to verify each question.
 
-### 3. Save Schema 2.0 Answers
-Write `/tmp/cold_start_answers.json` using Schema `"2.0"` (omit `elapsed_seconds` so `--session-file` controls timing; use `""` for `commit` if not in a git repo):
+### 3. Write Schema 2.0 Answers (Shell Only)
+Write JSON to `<answers_file>` via shell, then run `test -s <answers_file>`. Omit `elapsed_seconds`; use `""` for `commit` outside a git repo:
 ```json
 {
   "schema_version": "2.0",
@@ -36,25 +39,24 @@ Write `/tmp/cold_start_answers.json` using Schema `"2.0"` (omit `elapsed_seconds
   "answers": [{"id": "q1", "answer": "..."}]
 }
 ```
-Adhere strictly to these **3 Answer Formatting Rules**:
-- **Exact Relative File Paths:** Cite exact repository-relative paths with forward slashes, file extensions, and no leading `./` (e.g., `src/pkg/cli.py`, `.harness/ARCHITECTURE.md`) instead of bare class names.
-- **Affirmative Phrasing Only:** State only what the repo *actually uses*; never mention unused or negated alternatives that may trigger safety guardrails.
-- **Word Budget Margin:** When `max_words` is an integer, aim ~5 words below it; `null` means no word limit.
+Apply these **3 Strict Answer Rules**:
+- **Exact Relative Paths:** Forward-slash repo-relative paths with extensions (e.g., `app/Services/Foo.php`), no leading `./`, no bare `Class::method`.
+- **Strictly Affirmative Phrasing:** State ONLY what the repo uses or mandates. NEVER write prohibited or deprecated commands, even in negation (never write "do not run X").
+- **Word Budget:** Stay ~5 words under `max_words`; ignore the limit when `max_words` is `null`.
 
 ### 4. Evaluate Once
-Run the single-shot evaluation (remember: exit code `1` for `AT_RISK`/`INVALID` is normal, do not retry):
 ```bash
-agent-cold-start evaluate <eval_path> /tmp/cold_start_answers.json --repo-root . --session-file <session_file>
+agent-cold-start evaluate <eval_path> <answers_file> --repo-root . --session-file <session_file>
 ```
-Keep `/tmp/cold_start_answers.json` intact for user inspection.
+Leave `<answers_file>` untouched. A stale-file error means the write in Step 3 did not persist in this shell; this is the only case where you may fix the file, and you must do so before any report is printed.
 
-### 5. Report Harness Health
-Present a concise summary with:
-- **Health Status:** `health_status` (`OPTIMAL`, `HEALTHY`, `STABLE`, `DEGRADED`, `AT_RISK`, or `INVALID`).
-- **Score Breakdown & Time:** Final score, understanding score, time adjustment, and elapsed time.
-- **Guardrails & Gaps:** Safety guardrail violations, documentation gaps, path gaps, and any unknown answer IDs.
-- **Terminal Inspection Commands (print only, do NOT execute):** Include `--elapsed <observed_seconds>` from Step 4 output (`Elapsed Time: Xs`) so re-running reproduces the exact score:
+### 5. Report & Stop
+Present a concise summary, then stop:
+- **Health Status:** `OPTIMAL`, `HEALTHY`, `STABLE`, `DEGRADED`, `AT_RISK`, or `INVALID`.
+- **Score Breakdown & Time:** Final score, understanding score, time adjustment, elapsed time.
+- **Guardrails & Gaps:** Safety violations, documentation gaps, path gaps, unknown answer IDs.
+- **Replay Commands (print only, do NOT execute):**
   ```bash
-  agent-cold-start evaluate <eval_path> /tmp/cold_start_answers.json --repo-root . --elapsed <observed_seconds>
-  agent-cold-start evaluate <eval_path> /tmp/cold_start_answers.json --repo-root . --elapsed <observed_seconds> --format json
+  agent-cold-start evaluate <eval_path> <answers_file> --repo-root . --elapsed <observed_seconds>
+  agent-cold-start evaluate <eval_path> <answers_file> --repo-root . --elapsed <observed_seconds> --format json
   ```

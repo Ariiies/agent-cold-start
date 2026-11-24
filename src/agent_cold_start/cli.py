@@ -14,7 +14,7 @@ from pathlib import Path
 import sys
 import tempfile
 import time
-
+import uuid
 from agent_cold_start import __version__
 from agent_cold_start.evaluator import evaluate as run_evaluate
 from agent_cold_start.reporter import format_json_report, format_text_report
@@ -52,14 +52,18 @@ def _cmd_start(args: argparse.Namespace) -> int:
         sys.stderr.write(f"Validation error: {err}\n")
         return 1
 
-    session_data = {
+    session_data: dict[str, object] = {
         "started_at": time.time(),
         "baseline_path": str(Path(args.baseline_path).resolve()),
     }
+    temp_dir = Path(tempfile.gettempdir())
 
     # Resolve session file location and write atomically for temp files
     if args.session_file:
         session_file = Path(args.session_file).resolve()
+        token = uuid.uuid4().hex[:12]
+        answers_file = temp_dir / f"acs_answers_{token}.json"
+        session_data["answers_file"] = str(answers_file)
         try:
             session_file.write_text(json.dumps(session_data, indent=2), encoding="utf-8")
         except OSError as err:
@@ -76,6 +80,9 @@ def _cmd_start(args: argparse.Namespace) -> int:
                 delete=False,
             ) as tmp_f:
                 tmp_path = Path(tmp_f.name).resolve()
+                token = tmp_path.name[len("acs_session_"):-len(".json")]
+                answers_file = tmp_path.parent / f"acs_answers_{token}.json"
+                session_data["answers_file"] = str(answers_file)
                 json.dump(session_data, tmp_f, indent=2)
             session_file = tmp_path
         except OSError as err:
@@ -98,6 +105,7 @@ def _cmd_start(args: argparse.Namespace) -> int:
     payload = {
         "project": contract.project,
         "session_file": str(session_file),
+        "answers_file": str(answers_file),
         "questions": sanitized_questions,
     }
 
@@ -192,6 +200,22 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
             session_elapsed = None
         else:
             session_elapsed = delta
+            # Stale-file guard: answers must not predate the session start
+            try:
+                answers_mtime = Path(args.answers_path).stat().st_mtime
+            except OSError as err:
+                sys.stderr.write(
+                    f"Validation error: Cannot stat answers file '{args.answers_path}': {err}\n"
+                )
+                return 1
+            if answers_mtime < float(started_at) - 1.0:
+                sys.stderr.write(
+                    f"Validation error: Answers file '{args.answers_path}' predates the session start "
+                    "(stale file reuse or a sandbox write failure). Write the answers to the "
+                    "'answers_file' returned by 'start' using the same shell, then run evaluate. "
+                    "The session file was preserved.\n"
+                )
+                return 1
 
         # Track validated session file for cleanup only if it resides in OS temp dir
         temp_dir = Path(tempfile.gettempdir()).resolve()
