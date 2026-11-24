@@ -135,7 +135,9 @@ class EvalContract:
     schema_version: str
     project: str
     time_limit_seconds: int = 180
+    optimal_threshold: float = 90.0
     healthy_threshold: float = 80.0
+    stable_threshold: float = 70.0
     degraded_threshold: float = 60.0
     questions: list[QuestionSpec] = field(default_factory=list)
 
@@ -151,15 +153,29 @@ class EvalContract:
                 f"EvalContract.time_limit_seconds must be an integer > 0, got {self.time_limit_seconds!r}."
             )
 
-        if not _is_number(self.healthy_threshold) or not _is_number(self.degraded_threshold):
+        if not (
+            _is_number(self.optimal_threshold)
+            and _is_number(self.healthy_threshold)
+            and _is_number(self.stable_threshold)
+            and _is_number(self.degraded_threshold)
+        ):
             raise SchemaValidationError(
                 "EvalContract thresholds must be valid numbers."
             )
 
-        if not (0.0 <= float(self.degraded_threshold) < float(self.healthy_threshold) <= 100.0):
+        if not (
+            0.0
+            <= float(self.degraded_threshold)
+            < float(self.stable_threshold)
+            < float(self.healthy_threshold)
+            < float(self.optimal_threshold)
+            <= 100.0
+        ):
             raise SchemaValidationError(
-                f"Thresholds must satisfy 0 <= degraded_threshold < healthy_threshold <= 100, "
-                f"got degraded={self.degraded_threshold!r}, healthy={self.healthy_threshold!r}."
+                "Thresholds must satisfy 0 <= degraded_threshold < stable_threshold < "
+                "healthy_threshold < optimal_threshold <= 100, "
+                f"got degraded={self.degraded_threshold!r}, stable={self.stable_threshold!r}, "
+                f"healthy={self.healthy_threshold!r}, optimal={self.optimal_threshold!r}."
             )
 
         if not isinstance(self.questions, (list, tuple)):
@@ -366,18 +382,31 @@ def validate_contract_dict(data: dict[str, Any]) -> EvalContract:
             f"Contract.time_limit_seconds must be an integer > 0, got {time_limit!r}."
         )
 
+    optimal_threshold = data.get("optimal_threshold", 90.0)
     healthy_threshold = data.get("healthy_threshold", 80.0)
+    stable_threshold = data.get("stable_threshold", 70.0)
     degraded_threshold = data.get("degraded_threshold", 60.0)
 
-    if not _is_number(healthy_threshold) or not _is_number(degraded_threshold):
-        raise SchemaValidationError("healthy_threshold and degraded_threshold must be numbers.")
-
-    healthy_val = float(healthy_threshold)
-    degraded_val = float(degraded_threshold)
-    if not (0.0 <= degraded_val < healthy_val <= 100.0):
+    if not (
+        _is_number(optimal_threshold)
+        and _is_number(healthy_threshold)
+        and _is_number(stable_threshold)
+        and _is_number(degraded_threshold)
+    ):
         raise SchemaValidationError(
-            f"Thresholds must satisfy 0 <= degraded_threshold < healthy_threshold <= 100, "
-            f"got degraded={degraded_threshold!r}, healthy={healthy_threshold!r}."
+            "optimal_threshold, healthy_threshold, stable_threshold, and degraded_threshold must be numbers."
+        )
+
+    optimal_val = float(optimal_threshold)
+    healthy_val = float(healthy_threshold)
+    stable_val = float(stable_threshold)
+    degraded_val = float(degraded_threshold)
+    if not (0.0 <= degraded_val < stable_val < healthy_val < optimal_val <= 100.0):
+        raise SchemaValidationError(
+            "Thresholds must satisfy 0 <= degraded_threshold < stable_threshold < "
+            "healthy_threshold < optimal_threshold <= 100, "
+            f"got degraded={degraded_threshold!r}, stable={stable_threshold!r}, "
+            f"healthy={healthy_threshold!r}, optimal={optimal_threshold!r}."
         )
 
     raw_questions = data["questions"]
@@ -407,7 +436,9 @@ def validate_contract_dict(data: dict[str, Any]) -> EvalContract:
         schema_version=schema_version,
         project=project,
         time_limit_seconds=int(time_limit),
+        optimal_threshold=optimal_val,
         healthy_threshold=healthy_val,
+        stable_threshold=stable_val,
         degraded_threshold=degraded_val,
         questions=questions,
     )

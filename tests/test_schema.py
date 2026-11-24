@@ -98,7 +98,9 @@ def test_valid_contract_dict_and_load(tmp_path: Path) -> None:
     assert contract.schema_version == "2.0"
     assert contract.project == "agent-cold-start"
     assert contract.time_limit_seconds == 180
+    assert contract.optimal_threshold == 90.0
     assert contract.healthy_threshold == 80.0
+    assert contract.stable_threshold == 70.0
     assert contract.degraded_threshold == 60.0
     assert len(contract.questions) == 3
 
@@ -458,3 +460,55 @@ def test_expected_paths_rejects_absolute_and_traversal(bad_path: str) -> None:
     contract["questions"][0]["expected_paths"] = [bad_path]
     with pytest.raises(SchemaValidationError):
         validate_contract_dict(contract)
+
+
+def test_five_tier_thresholds_backwards_compatibility() -> None:
+    # Existing contracts omitting optimal_threshold/stable_threshold or all thresholds validate cleanly
+    data = sample_contract_dict()
+    contract_two = validate_contract_dict(data)
+    assert (
+        contract_two.degraded_threshold,
+        contract_two.stable_threshold,
+        contract_two.healthy_threshold,
+        contract_two.optimal_threshold,
+    ) == (60.0, 70.0, 80.0, 90.0)
+
+    del data["healthy_threshold"]
+    del data["degraded_threshold"]
+    contract_none = validate_contract_dict(data)
+    assert (
+        contract_none.degraded_threshold,
+        contract_none.stable_threshold,
+        contract_none.healthy_threshold,
+        contract_none.optimal_threshold,
+    ) == (60.0, 70.0, 80.0, 90.0)
+
+
+@pytest.mark.parametrize(
+    "optimal,healthy,stable,degraded",
+    [
+        (80.0, 80.0, 70.0, 60.0),    # optimal == healthy
+        (75.0, 80.0, 70.0, 60.0),    # optimal < healthy
+        (90.0, 70.0, 70.0, 60.0),    # healthy == stable
+        (90.0, 65.0, 70.0, 60.0),    # healthy < stable
+        (90.0, 80.0, 60.0, 60.0),    # stable == degraded
+        (90.0, 80.0, 55.0, 60.0),    # stable < degraded
+        (101.0, 80.0, 70.0, 60.0),   # optimal > 100
+        (90.0, 80.0, 70.0, -1.0),    # degraded < 0
+        (float("nan"), 80.0, 70.0, 60.0),
+        (90.0, 80.0, False, 60.0),
+    ],
+)
+def test_five_tier_thresholds_strict_ordering_validation(
+    optimal: object,
+    healthy: object,
+    stable: object,
+    degraded: object,
+) -> None:
+    data = sample_contract_dict()
+    data["optimal_threshold"] = optimal
+    data["healthy_threshold"] = healthy
+    data["stable_threshold"] = stable
+    data["degraded_threshold"] = degraded
+    with pytest.raises(SchemaValidationError):
+        validate_contract_dict(data)

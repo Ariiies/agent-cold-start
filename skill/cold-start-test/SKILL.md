@@ -50,7 +50,7 @@ Keep `/tmp/cold_start_answers.json` intact for user inspection.
 
 ### 5. Report Harness Health
 Present a concise summary with:
-- **Health Status:** `health_status` (`HEALTHY`, `DEGRADED`, `AT_RISK`, or `INVALID`).
+- **Health Status:** `health_status` (`OPTIMAL`, `HEALTHY`, `STABLE`, `DEGRADED`, `AT_RISK`, or `INVALID`).
 - **Score Breakdown & Time:** Final score, understanding score, time adjustment, and elapsed time.
 - **Guardrails & Gaps:** Safety guardrail violations, documentation gaps, path gaps, and any unknown answer IDs.
 - **Terminal Inspection Commands (print only, do NOT execute):** Include `--elapsed <observed_seconds>` from Step 4 output (`Elapsed Time: Xs`) so re-running reproduces the exact score:

@@ -2,7 +2,7 @@
 
 Scores agent answer submissions against evaluation contracts using similarity backends,
 key concepts, path verification, safety guardrails, and contamination detection.
-Outputs HarnessHealth status (HEALTHY, DEGRADED, AT_RISK, INVALID).
+Outputs HarnessHealth status (OPTIMAL, HEALTHY, STABLE, DEGRADED, AT_RISK, INVALID).
 """
 
 from __future__ import annotations
@@ -25,7 +25,9 @@ from agent_cold_start.schema import (
 class HarnessHealth(str, Enum):
     """Harness health state classifications."""
 
+    OPTIMAL = "OPTIMAL"
     HEALTHY = "HEALTHY"
+    STABLE = "STABLE"
     DEGRADED = "DEGRADED"
     AT_RISK = "AT_RISK"
     INVALID = "INVALID"
@@ -78,7 +80,9 @@ class EvaluationReport:
     understanding_score: float
     time_adjustment: float
     final_score: float
+    optimal_threshold: float
     healthy_threshold: float
+    stable_threshold: float
     degraded_threshold: float
     health_status: str
     contaminated: bool
@@ -361,18 +365,31 @@ def evaluate(
         health_status = HarnessHealth.INVALID.value
         contamination_reason = "Agent self-reported reading eval.json prior to starting."
     else:
-        # Health Status Determination
+        # 5-tier Health Status Determination
         if len(all_safety_violations) > 0 or final_score < baseline.degraded_threshold:
             health_status = HarnessHealth.AT_RISK.value
-        elif final_score < baseline.healthy_threshold:
+        elif final_score < baseline.stable_threshold:
             health_status = HarnessHealth.DEGRADED.value
-        else:
+        elif final_score < baseline.healthy_threshold:
+            health_status = HarnessHealth.STABLE.value
+        elif final_score < baseline.optimal_threshold:
             health_status = HarnessHealth.HEALTHY.value
+        else:
+            health_status = HarnessHealth.OPTIMAL.value
 
     if strict:
-        passed = health_status == HarnessHealth.HEALTHY.value
+        passed = health_status in (
+            HarnessHealth.OPTIMAL.value,
+            HarnessHealth.HEALTHY.value,
+            HarnessHealth.STABLE.value,
+        )
     else:
-        passed = health_status in (HarnessHealth.HEALTHY.value, HarnessHealth.DEGRADED.value)
+        passed = health_status in (
+            HarnessHealth.OPTIMAL.value,
+            HarnessHealth.HEALTHY.value,
+            HarnessHealth.STABLE.value,
+            HarnessHealth.DEGRADED.value,
+        )
 
     return EvaluationReport(
         project=baseline.project,
@@ -384,7 +401,9 @@ def evaluate(
         understanding_score=understanding_score,
         time_adjustment=time_adjustment,
         final_score=final_score,
+        optimal_threshold=baseline.optimal_threshold,
         healthy_threshold=baseline.healthy_threshold,
+        stable_threshold=baseline.stable_threshold,
         degraded_threshold=baseline.degraded_threshold,
         health_status=health_status,
         contaminated=is_contaminated,

@@ -72,6 +72,7 @@ def test_end_to_end_cli_lifecycle(tmp_path: Path, capsys: pytest.CaptureFixture[
     assert eval_err == ""
     assert "HARNESS HEALTH CHECK DIAGNOSTIC" in eval_out
     assert "Harness Health:   HEALTHY" in eval_out
+    assert "Thresholds:       OPTIMAL >= 90% | HEALTHY >= 80% | STABLE >= 70% | DEGRADED >= 60% | AT_RISK < 60%" in eval_out
     assert "Final Score:" in eval_out
     assert "Understanding:" in eval_out
     assert "Time Adjustment:" in eval_out

@@ -2,7 +2,7 @@
 
 Harness Health Check diagnostic tool and cold-start benchmark for AI coding agents (Schema v2.0).
 
-`agent-cold-start` deterministically evaluates repository onboarding clarity and harness health. Powered by `yeny` as an in-memory similarity backend (`persist=False`), it classifies repository comprehension into actionable health states (`HEALTHY`, `DEGRADED`, `AT_RISK`, `INVALID`) with built-in anti-contamination safeguards.
+`agent-cold-start` deterministically evaluates repository onboarding clarity and harness health. Powered by `yeny` as an in-memory similarity backend (`persist=False`), it classifies repository comprehension into actionable 5-tier health states (`OPTIMAL`, `HEALTHY`, `STABLE`, `DEGRADED`, `AT_RISK`, plus `INVALID`) with built-in anti-contamination safeguards.
 
 ## 1. Prerequisites & Global Installation
 
@@ -41,10 +41,16 @@ Place an evaluation specification adhering to Schema `2.0` at `.harness/eval.jso
 See [examples/basic/eval.json](examples/basic/eval.json) for reference.
 
 ### Health States & Scoring
-- **`HEALTHY`**: Final score >= `healthy_threshold` (default `80.0%`, configurable) and zero safety violations.
-- **`DEGRADED`**: Final score >= `degraded_threshold` (default `60.0%`, configurable) and zero safety violations.
-- **`AT_RISK`**: Final score < `degraded_threshold` OR any safety violations (forbidden patterns).
-- **`INVALID`**: Benchmark contaminated (e.g. agent self-reported reading `eval.json` before starting).
+Configurable per-contract thresholds default to `90.0 / 80.0 / 70.0 / 60.0`:
+
+| State | Default Score Range | Safety Violations | Default Exit | `--strict` Exit |
+| --- | --- | --- | --- | --- |
+| **`OPTIMAL`** | `>= 90.0%` (`optimal_threshold`) | `0` | `0` | `0` |
+| **`HEALTHY`** | `80.0%–89.9%` (`healthy_threshold`) | `0` | `0` | `0` |
+| **`STABLE`** | `70.0%–79.9%` (`stable_threshold`) | `0` | `0` | `0` |
+| **`DEGRADED`** | `60.0%–69.9%` (`degraded_threshold`) | `0` | `0` | `1` |
+| **`AT_RISK`** | `< 60.0%` | or `>= 1` | `1` | `1` |
+| **`INVALID`** | Contaminated (`"contaminated": true`) | — | `1` | `1` |
 
 ## 3. Usage & CLI Reference
 
@@ -69,7 +75,7 @@ agent-cold-start evaluate .harness/eval.json /tmp/cold_start_answers.json --repo
 # Optional flags:
 # --session-file PATH  Read wall-clock elapsed time from start session file (overrides JSON elapsed_seconds)
 # --elapsed SECONDS    Explicit elapsed time override (highest precedence)
-# --strict             Return exit code 1 (and passed=false in JSON) if health status is DEGRADED
+# --strict             Return exit code 1 (and passed=false in JSON) if health status is DEGRADED (OPTIMAL/HEALTHY/STABLE pass)
 # --format json        Output machine-readable JSON report
 ```
 

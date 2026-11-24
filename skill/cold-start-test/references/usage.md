@@ -28,10 +28,9 @@ mkdir -p ~/.agents/skills/cold-start-test && cp -r skill/cold-start-test/* ~/.ag
 ```
 
 ## 2. Harness Health States (Schema 2.0)
-Defaults are `healthy_threshold = 80.0%` and `degraded_threshold = 60.0%` (configurable per contract):
-- **`HEALTHY`**: Final score >= `healthy_threshold` with zero safety violations.
-- **`DEGRADED`**: Final score >= `degraded_threshold` with zero safety violations.
-- **`AT_RISK`**: Final score < `degraded_threshold` OR any safety violation (matched forbidden pattern).
+Configurable defaults (`optimal=90%`, `healthy=80%`, `stable=70%`, `degraded=60%`):
+- **`OPTIMAL`**: Score >= `90%` (zero violations). **`HEALTHY`**: `80%–89.9%`. **`STABLE`**: `70%–79.9%`.
+- **`DEGRADED`**: `60%–69.9%` (fails with `--strict`). **`AT_RISK`**: `< 60%` or any safety violation.
 - **`INVALID`**: Benchmark contaminated (`"contaminated": true`).
 
 ## 3. Evaluation Commands

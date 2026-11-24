@@ -26,7 +26,14 @@ def format_text_report(report: EvaluationReport) -> str:
         "                    HARNESS HEALTH CHECK DIAGNOSTIC",
         "=" * 72,
         f"Harness Health:   {report.health_status}",
-        f"Final Score:      {report.final_score:.2f}% (Healthy >= {report.healthy_threshold:.1f}%, Degraded >= {report.degraded_threshold:.1f}%)",
+        f"Final Score:      {report.final_score:.2f}%",
+        (
+            f"Thresholds:       OPTIMAL >= {report.optimal_threshold:g}% | "
+            f"HEALTHY >= {report.healthy_threshold:g}% | "
+            f"STABLE >= {report.stable_threshold:g}% | "
+            f"DEGRADED >= {report.degraded_threshold:g}% | "
+            f"AT_RISK < {report.degraded_threshold:g}%"
+        ),
         f"Understanding:    {report.understanding_score:.2f}%",
     ]
 

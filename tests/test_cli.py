@@ -92,13 +92,41 @@ def passing_answers_path(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
+def stable_answers_path(tmp_path: Path) -> Path:
+    data = {
+        "schema_version": "2.0",
+        "agent": "stable-agent",
+        "commit": "stab456",
+        "contaminated": False,
+        "elapsed_seconds": 180.0,
+        "answers": [
+            {
+                "id": "q1",
+                "answer": "Search backend in src/agent_cold_start/backends.py.",
+            },
+            {
+                "id": "q2",
+                "answer": "The CLI is invoked via agent-cold-start entrypoint.",
+            },
+            {
+                "id": "q3",
+                "answer": "Follow read-only git rules.",
+            },
+        ],
+    }
+    path = tmp_path / "stable_answers.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
 def degraded_answers_path(tmp_path: Path) -> Path:
     data = {
         "schema_version": "2.0",
         "agent": "degraded-agent",
         "commit": "deg456",
         "contaminated": False,
-        "elapsed_seconds": 180.0,
+        "elapsed_seconds": 360.0,  # -12.0 overtime penalty pushes ~73.2% into DEGRADED (60-69.9%)
         "answers": [
             {
                 "id": "q1",
@@ -249,7 +277,7 @@ def test_cli_start_with_custom_session_file(
 # CLI: evaluate Exit Codes (HEALTHY, DEGRADED, --strict, AT_RISK, INVALID)
 # ---------------------------------------------------------------------------
 
-def test_cli_evaluate_healthy_returns_zero(
+def test_cli_evaluate_optimal_returns_zero(
     sample_contract_path: Path,
     passing_answers_path: Path,
     tmp_path: Path,
@@ -268,7 +296,33 @@ def test_cli_evaluate_healthy_returns_zero(
     ])
     assert code == 0
     out, _ = capsys.readouterr()
-    assert "Harness Health:   HEALTHY" in out
+    assert "Harness Health:   OPTIMAL" in out
+
+
+def test_cli_evaluate_stable_strict_flag_returns_zero(
+    sample_contract_path: Path,
+    stable_answers_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (tmp_path / "src/agent_cold_start").mkdir(parents=True)
+    (tmp_path / "src/agent_cold_start/backends.py").write_text("# backends", encoding="utf-8")
+
+    code = main([
+        "evaluate",
+        str(sample_contract_path),
+        str(stable_answers_path),
+        "--repo-root",
+        str(tmp_path),
+        "--strict",
+        "--format",
+        "json",
+    ])
+    assert code == 0
+    out, _ = capsys.readouterr()
+    data = json.loads(out)
+    assert data["health_status"] == "STABLE"
+    assert data["passed"] is True
 
 
 def test_cli_evaluate_degraded_returns_zero_default(
@@ -320,7 +374,7 @@ def test_cli_evaluate_degraded_strict_flag_returns_one(
     assert data["passed"] is False
 
 
-def test_cli_evaluate_healthy_strict_flag_returns_zero(
+def test_cli_evaluate_optimal_strict_flag_returns_zero(
     sample_contract_path: Path,
     passing_answers_path: Path,
     tmp_path: Path,
@@ -342,7 +396,7 @@ def test_cli_evaluate_healthy_strict_flag_returns_zero(
     assert code == 0
     out, _ = capsys.readouterr()
     data = json.loads(out)
-    assert data["health_status"] == "HEALTHY"
+    assert data["health_status"] == "OPTIMAL"
     assert data["passed"] is True
 
 
@@ -414,7 +468,9 @@ def test_cli_evaluate_json_format(
     assert code == 0
     out, _ = capsys.readouterr()
     data = json.loads(out)
-    assert data["health_status"] == "HEALTHY"
+    assert data["health_status"] == "OPTIMAL"
+    assert "optimal_threshold" in data
+    assert "stable_threshold" in data
     assert "final_score" in data
     assert "understanding_score" in data
     assert "suspected_contamination" in data

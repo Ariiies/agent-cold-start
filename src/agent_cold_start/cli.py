@@ -229,7 +229,7 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         session_to_unlink.unlink(missing_ok=True)
 
     # Health status exit codes:
-    # 0 for HEALTHY and DEGRADED (unless --strict is set, which fails on DEGRADED)
+    # 0 for OPTIMAL, HEALTHY, STABLE, and DEGRADED (unless --strict is set, which fails on DEGRADED)
     # 1 for AT_RISK or INVALID
     if report.health_status in ("AT_RISK", "INVALID"):
         return 1

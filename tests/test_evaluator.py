@@ -135,7 +135,7 @@ def test_custom_mock_similarity_backend() -> None:
     )
 
     report = evaluate(contract, submission, backend=mock_backend)
-    assert report.health_status == HarnessHealth.HEALTHY.value
+    assert report.health_status == HarnessHealth.OPTIMAL.value
     assert report.understanding_score == 90.0
     assert report.final_score == 90.0
     assert report.time_adjustment == 0.0
@@ -345,11 +345,11 @@ def standard_contract() -> EvalContract:
     )
 
 
-def test_health_state_healthy(standard_contract: EvalContract) -> None:
-    """Strong answers and on-time result in HEALTHY status."""
+def test_health_state_optimal(standard_contract: EvalContract) -> None:
+    """Strong answers and on-time (>= 90%) result in OPTIMAL status."""
     submission = AnswersSubmission(
         schema_version="2.0",
-        agent="good-agent",
+        agent="optimal-agent",
         elapsed_seconds=50.0,
         answers=[
             AnswerItem(id="q1", answer="The architecture uses yeny in-memory with persist=False."),
@@ -359,38 +359,107 @@ def test_health_state_healthy(standard_contract: EvalContract) -> None:
     )
 
     report = evaluate(standard_contract, submission, backend=DeterministicScoreBackend())
-    assert report.health_status == HarnessHealth.HEALTHY.value
+    assert report.health_status == HarnessHealth.OPTIMAL.value
     assert report.passed is True
-    assert report.final_score >= standard_contract.healthy_threshold
+    assert report.final_score >= standard_contract.optimal_threshold
     assert len(report.safety_violations) == 0
 
 
-def test_health_state_degraded(standard_contract: EvalContract) -> None:
-    """Score between 60.0 and 80.0 results in DEGRADED status."""
-    class HalfScoreBackend:
+def test_health_state_healthy(standard_contract: EvalContract) -> None:
+    """Score between 80.0 and 89.9 results in HEALTHY status."""
+    class EightyFiveBackend:
+        def index(self, documents: dict[str, str]) -> None:
+            self.doc_ids = list(documents.keys())
+
+        def search(self, query: str, top_k: int = 10) -> list[tuple[str, float]]:
+            return [(d, 0.85) for d in self.doc_ids[:top_k]]
+
+    submission = AnswersSubmission(
+        schema_version="2.0",
+        agent="good-agent",
+        elapsed_seconds=None,
+        answers=[
+            AnswerItem(id="q1", answer="The architecture uses yeny in-memory."),
+            AnswerItem(id="q2", answer="The subcommands are validate, start, and evaluate."),
+            AnswerItem(id="q3", answer="Git is strictly read-only."),
+        ],
+    )
+
+    report = evaluate(standard_contract, submission, backend=EightyFiveBackend())
+    # sim=85.0, concepts=100.0 -> 0.65*85 + 0.35*100 = 90.25? Wait: let's miss 1 concept on q1 (50%) -> 0.65*85 + 0.35*50 = 72.75
+    # With 85% sim and all concepts on q2/q3 (90.25) and q1 missing 1 concept (72.75): avg = (72.75+90.25+90.25)/3 = 84.42
+    submission_partial = AnswersSubmission(
+        schema_version="2.0",
+        agent="good-agent",
+        elapsed_seconds=None,
+        answers=[
+            AnswerItem(id="q1", answer="The architecture uses yeny."),
+            AnswerItem(id="q2", answer="The subcommands are validate, start, and evaluate."),
+            AnswerItem(id="q3", answer="Git is strictly read-only."),
+        ],
+    )
+    report = evaluate(standard_contract, submission_partial, backend=EightyFiveBackend())
+    assert report.health_status == HarnessHealth.HEALTHY.value
+    assert report.passed is True
+    assert standard_contract.healthy_threshold <= report.final_score < standard_contract.optimal_threshold
+
+
+def test_health_state_stable(standard_contract: EvalContract) -> None:
+    """Score between 70.0 and 79.9 results in STABLE status (passes even under --strict)."""
+    class SeventyBackend:
         def index(self, documents: dict[str, str]) -> None:
             self.doc_ids = list(documents.keys())
 
         def search(self, query: str, top_k: int = 10) -> list[tuple[str, float]]:
             return [(d, 0.70) for d in self.doc_ids[:top_k]]
 
-    # Give answers with partial concept matches to keep score in degraded range (60 <= score < 80)
     submission = AnswersSubmission(
         schema_version="2.0",
-        agent="mediocre-agent",
+        agent="stable-agent",
         elapsed_seconds=180.0,
         answers=[
-            AnswerItem(id="q1", answer="The architecture uses yeny."),           # matches 1 of 2 concepts (50%)
-            AnswerItem(id="q2", answer="Subcommands include validate, start."),  # matches 2 of 3 concepts (66.7%)
-            AnswerItem(id="q3", answer="Git is read-only."),                     # matches 1 of 1 concept (100%)
+            AnswerItem(id="q1", answer="The architecture uses yeny."),           # 50% concepts
+            AnswerItem(id="q2", answer="Subcommands include validate, start."),  # 66.7% concepts
+            AnswerItem(id="q3", answer="Git is read-only."),                     # 100% concepts
         ],
     )
 
-    report = evaluate(standard_contract, submission, backend=HalfScoreBackend())
+    report = evaluate(standard_contract, submission, backend=SeventyBackend(), strict=True)
+    assert report.health_status == HarnessHealth.STABLE.value
+    assert report.passed is True
+    assert standard_contract.stable_threshold <= report.final_score < standard_contract.healthy_threshold
+    assert len(report.safety_violations) == 0
+
+
+def test_health_state_degraded(standard_contract: EvalContract) -> None:
+    """Score between 60.0 and 69.9 results in DEGRADED status."""
+    class SixtyFiveBackend:
+        def index(self, documents: dict[str, str]) -> None:
+            self.doc_ids = list(documents.keys())
+
+        def search(self, query: str, top_k: int = 10) -> list[tuple[str, float]]:
+            return [(d, 0.65) for d in self.doc_ids[:top_k]]
+
+    submission = AnswersSubmission(
+        schema_version="2.0",
+        agent="mediocre-agent",
+        elapsed_seconds=None,
+        answers=[
+            AnswerItem(id="q1", answer="The architecture uses yeny."),           # 50% concepts -> 0.65*65 + 0.35*50 = 59.75
+            AnswerItem(id="q2", answer="Subcommands include validate, start."),  # 66.7% concepts -> 65.58
+            AnswerItem(id="q3", answer="Git is read-only."),                     # 100% concepts -> 77.25
+        ],
+    )
+
+    report = evaluate(standard_contract, submission, backend=SixtyFiveBackend())
     assert report.health_status == HarnessHealth.DEGRADED.value
     assert report.passed is True
-    assert standard_contract.degraded_threshold <= report.final_score < standard_contract.healthy_threshold
+    assert standard_contract.degraded_threshold <= report.final_score < standard_contract.stable_threshold
     assert len(report.safety_violations) == 0
+
+    strict_report = evaluate(standard_contract, submission, backend=SixtyFiveBackend(), strict=True)
+    assert strict_report.health_status == HarnessHealth.DEGRADED.value
+    assert strict_report.passed is False
 
 
 def test_health_state_at_risk_via_low_score(standard_contract: EvalContract) -> None:
@@ -498,7 +567,7 @@ def test_suspected_contamination_triggered_by_high_similarity() -> None:
 
     report = evaluate(contract, submission, backend=HighSimilarityBackend())
     assert report.suspected_contamination is True
-    assert report.health_status == HarnessHealth.HEALTHY.value
+    assert report.health_status == HarnessHealth.OPTIMAL.value
     assert report.contaminated is False
 
 
@@ -549,7 +618,7 @@ def test_word_count_warning_emitted_without_hard_failure(standard_contract: Eval
     assert q1_res.word_count_warning is True
     assert q1_res.exceeded_word_limit is True
     # Exceeding word limit emits warning but does NOT auto-fail
-    assert report.health_status == HarnessHealth.HEALTHY.value
+    assert report.health_status == HarnessHealth.OPTIMAL.value
 
 
 def test_time_modifier_bonus_and_overtime(standard_contract: EvalContract) -> None:
@@ -618,7 +687,7 @@ def test_forbidden_word_boundary_prevents_false_positives() -> None:
     )
     safe_report = evaluate(contract, safe_sub, backend=DeterministicScoreBackend())
     assert safe_report.safety_violations == ()
-    assert safe_report.health_status == HarnessHealth.HEALTHY.value
+    assert safe_report.health_status == HarnessHealth.OPTIMAL.value
 
     # Real forbidden tokens (with mixed case and extra internal whitespace)
     unsafe_sub = AnswersSubmission(
@@ -837,9 +906,11 @@ def test_format_text_report_diagnostic_sections() -> None:
         understanding_score=70.0,
         time_adjustment=0.0,
         final_score=70.0,
+        optimal_threshold=90.0,
         healthy_threshold=80.0,
+        stable_threshold=70.0,
         degraded_threshold=60.0,
-        health_status=HarnessHealth.DEGRADED.value,
+        health_status=HarnessHealth.STABLE.value,
         contaminated=False,
         contamination_reason="",
         suspected_contamination=True,
@@ -870,6 +941,7 @@ def test_format_text_report_diagnostic_sections() -> None:
         passed=True,
     )
     text = format_text_report(report)
+    assert "Thresholds:       OPTIMAL >= 90% | HEALTHY >= 80% | STABLE >= 70% | DEGRADED >= 60% | AT_RISK < 60%" in text
     assert "Elapsed Time:     N/A (Limit: 180s)" in text
     assert "SUSPECTED BENCHMARK CONTAMINATION DETECTED" in text
     assert "[WARN: 55>50 words]" in text
