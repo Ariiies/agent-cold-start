@@ -1,0 +1,85 @@
+"""End-to-end integration tests for agent-cold-start (Schema v2.0)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import pytest
+
+from agent_cold_start.cli import main
+
+
+def test_end_to_end_cli_lifecycle(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Exercise complete CLI workflow: validate -> start -> evaluate."""
+    repo_root = Path(__file__).resolve().parent.parent
+    eval_path = repo_root / "examples/basic/eval.json"
+    answers_path = repo_root / "examples/basic/answers.json"
+
+    assert eval_path.is_file(), f"Missing example evaluation contract at {eval_path}"
+    assert answers_path.is_file(), f"Missing example answers at {answers_path}"
+
+    # Set up mock repository structure inside tmp_path matching expected_paths
+    (tmp_path / "src/agent_cold_start").mkdir(parents=True)
+    (tmp_path / "src/agent_cold_start/backends.py").write_text("# backends", encoding="utf-8")
+    (tmp_path / "src/agent_cold_start/cli.py").write_text("# cli", encoding="utf-8")
+    (tmp_path / "skill/cold-start-test").mkdir(parents=True)
+    (tmp_path / "skill/cold-start-test/SKILL.md").write_text("# skill", encoding="utf-8")
+
+    initial_tmp_files = {p.relative_to(tmp_path) for p in tmp_path.rglob("*")}
+
+    # 1. Step 1: validate
+    val_code = main(["validate", str(eval_path)])
+    assert val_code == 0
+    val_out, val_err = capsys.readouterr()
+    assert "Valid contract: agent-cold-start (3 questions, 180s limit)" in val_out
+    assert val_err == ""
+
+    # 2. Step 2: start (capture sanitized questions + session_file)
+    start_code = main(["start", str(eval_path)])
+    assert start_code == 0
+    start_out, start_err = capsys.readouterr()
+    assert start_err == ""
+
+    sanitized = json.loads(start_out)
+    assert sanitized["project"] == "agent-cold-start"
+    assert len(sanitized["questions"]) == 3
+    session_file = sanitized["session_file"]
+    assert Path(session_file).is_file()
+
+    # Verify Anti-Data-Leakage constraints:
+    assert "time_limit_seconds" not in sanitized
+    assert "expected_answer" not in start_out
+    assert "key_concepts" not in start_out
+    assert "forbidden" not in start_out
+    assert "expected_paths" not in start_out
+    assert "sqlite" not in start_out
+
+    for q in sanitized["questions"]:
+        assert set(q.keys()) == {"id", "category", "question", "max_words"}
+
+    # 3. Step 3: evaluate with mock repo-root and session-file
+    eval_code = main([
+        "evaluate",
+        str(eval_path),
+        str(answers_path),
+        "--repo-root",
+        str(tmp_path),
+        "--session-file",
+        session_file,
+    ])
+    assert eval_code == 0
+    eval_out, eval_err = capsys.readouterr()
+    assert eval_err == ""
+    assert "HARNESS HEALTH CHECK DIAGNOSTIC" in eval_out
+    assert "Harness Health:   HEALTHY" in eval_out
+    assert "Final Score:" in eval_out
+    assert "Understanding:" in eval_out
+    assert "Time Adjustment:" in eval_out
+    assert "SAFETY GUARDRAIL VIOLATIONS" not in eval_out
+
+    # Verify session file was cleaned up
+    assert not Path(session_file).exists()
+
+    # 4. Step 4: Verify zero repository pollution
+    current_tmp_files = {p.relative_to(tmp_path) for p in tmp_path.rglob("*")}
+    assert current_tmp_files == initial_tmp_files

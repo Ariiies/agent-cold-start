@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent_cold_start"
+version = "0.2.0"
+description = "Fast, language-agnostic AI agent cold-start evaluation CLI and skill"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "yeny>=0.1.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+]
+
+[project.scripts]
+agent-cold-start = "agent_cold_start.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

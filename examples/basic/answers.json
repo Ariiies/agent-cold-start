@@ -1,0 +1,21 @@
+{
+  "schema_version": "2.0",
+  "agent": "cold-start-agent",
+  "commit": "0a1b2c3d",
+  "contaminated": false,
+  "elapsed_seconds": 38.5,
+  "answers": [
+    {
+      "id": "q1",
+      "answer": "The project uses the yeny pure-Python full-text search toolkit in-memory with persist=False to guarantee zero disk footprint, implemented in src/agent_cold_start/backends.py."
+    },
+    {
+      "id": "q2",
+      "answer": "The CLI entry points provide validate to check contracts, start to begin the timer and fetch sanitized questions, and evaluate to score answers in src/agent_cold_start/cli.py."
+    },
+    {
+      "id": "q3",
+      "answer": "To prevent data leakage and benchmark contamination, the start command sanitizes questions so agents never read eval.json directly, documented in src/agent_cold_start/cli.py and skill/cold-start-test/SKILL.md."
+    }
+  ]
+}

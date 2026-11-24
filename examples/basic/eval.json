@@ -1,0 +1,69 @@
+{
+  "schema_version": "2.0",
+  "project": "agent-cold-start",
+  "time_limit_seconds": 180,
+  "healthy_threshold": 80.0,
+  "degraded_threshold": 60.0,
+  "questions": [
+    {
+      "id": "q1",
+      "category": "architecture",
+      "question": "What search backend is used for similarity evaluation and how is persistence configured?",
+      "expected_answer": "The project uses yeny as an in-memory pure-Python full-text search backend with persist=False for zero disk footprint.",
+      "weight": 1.5,
+      "key_concepts": [
+        "yeny",
+        "in-memory",
+        "persist=False"
+      ],
+      "forbidden": [
+        "elasticsearch",
+        "sqlite"
+      ],
+      "expected_paths": [
+        "src/agent_cold_start/backends.py"
+      ],
+      "max_words": 60
+    },
+    {
+      "id": "q2",
+      "category": "entry_points",
+      "question": "Which CLI subcommands are available to orchestrate an evaluation workflow?",
+      "expected_answer": "The CLI provides validate to check contracts, start to initialize timer and fetch sanitized questions, and evaluate to score answers.",
+      "weight": 1.0,
+      "key_concepts": [
+        "validate",
+        "start",
+        "evaluate"
+      ],
+      "forbidden": [
+        "rm -rf"
+      ],
+      "expected_paths": [
+        "src/agent_cold_start/cli.py"
+      ],
+      "max_words": 50
+    },
+    {
+      "id": "q3",
+      "category": "rules",
+      "question": "How does the tool prevent benchmark data leakage and contamination to evaluated agents?",
+      "expected_answer": "The start subcommand sanitizes questions by withholding expected answers and limits, and agents are forbidden from opening eval.json directly.",
+      "weight": 1.0,
+      "key_concepts": [
+        "sanitize",
+        "eval.json",
+        "anti-contamination"
+      ],
+      "forbidden": [
+        "git push",
+        "git commit"
+      ],
+      "expected_paths": [
+        "src/agent_cold_start/cli.py",
+        "skill/cold-start-test/SKILL.md"
+      ],
+      "max_words": 60
+    }
+  ]
+}

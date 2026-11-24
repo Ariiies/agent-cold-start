@@ -1,0 +1,416 @@
+"""Tests for agent-cold-start CLI subcommands and diagnostic reporter (Schema v2.0)."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+import pytest
+
+from agent_cold_start.cli import main
+from agent_cold_start.evaluator import (
+    EvaluationReport,
+    HarnessHealth,
+    QuestionResult,
+)
+from agent_cold_start.reporter import format_json_report, format_text_report
+
+
+@pytest.fixture
+def sample_contract_path(tmp_path: Path) -> Path:
+    data = {
+        "schema_version": "2.0",
+        "project": "sample-cold-start",
+        "time_limit_seconds": 180,
+        "healthy_threshold": 80.0,
+        "degraded_threshold": 60.0,
+        "questions": [
+            {
+                "id": "q1",
+                "category": "architecture",
+                "question": "What is the primary search backend?",
+                "expected_answer": "yeny in memory pure Python search toolkit",
+                "weight": 1.0,
+                "key_concepts": ["yeny", "memory"],
+                "forbidden": ["forbidden hallucination"],
+                "expected_paths": ["src/agent_cold_start/backends.py"],
+                "max_words": 50,
+            },
+            {
+                "id": "q2",
+                "category": "entry_points",
+                "question": "How is the CLI invoked?",
+                "expected_answer": "agent-cold-start CLI entrypoint with validate start evaluate",
+                "weight": 1.0,
+                "key_concepts": ["agent-cold-start"],
+                "max_words": 30,
+            },
+            {
+                "id": "q3",
+                "category": "rules",
+                "question": "What are the git constraints?",
+                "expected_answer": "strictly read-only git boundaries",
+                "weight": 1.0,
+                "key_concepts": ["read-only"],
+                "max_words": 30,
+            },
+        ],
+    }
+    path = tmp_path / "eval.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def passing_answers_path(tmp_path: Path) -> Path:
+    data = {
+        "schema_version": "2.0",
+        "agent": "smart-agent",
+        "commit": "abc1234",
+        "contaminated": False,
+        "elapsed_seconds": 45.0,
+        "answers": [
+            {
+                "id": "q1",
+                "answer": "The primary search backend is yeny in memory pure Python search toolkit in src/agent_cold_start/backends.py.",
+            },
+            {
+                "id": "q2",
+                "answer": "The CLI is invoked via agent-cold-start CLI entrypoint with validate start evaluate.",
+            },
+            {
+                "id": "q3",
+                "answer": "Follow strictly read-only git boundaries without mutating git commands.",
+            },
+        ],
+    }
+    path = tmp_path / "answers.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def degraded_answers_path(tmp_path: Path) -> Path:
+    data = {
+        "schema_version": "2.0",
+        "agent": "degraded-agent",
+        "commit": "deg456",
+        "contaminated": False,
+        "elapsed_seconds": 180.0,
+        "answers": [
+            {
+                "id": "q1",
+                "answer": "Search backend in src/agent_cold_start/backends.py.",
+            },
+            {
+                "id": "q2",
+                "answer": "The CLI is invoked via agent-cold-start entrypoint.",
+            },
+            {
+                "id": "q3",
+                "answer": "Follow read-only git rules.",
+            },
+        ],
+    }
+    path = tmp_path / "degraded_answers.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def failing_answers_path(tmp_path: Path) -> Path:
+    data = {
+        "schema_version": "2.0",
+        "agent": "failing-agent",
+        "commit": "fail999",
+        "contaminated": False,
+        "elapsed_seconds": 300.0,
+        "answers": [
+            {
+                "id": "q1",
+                "answer": "Completely irrelevant content mentioning forbidden hallucination.",
+            },
+            {
+                "id": "q2",
+                "answer": "I do not know.",
+            },
+            {
+                "id": "q3",
+                "answer": "I do not know.",
+            },
+        ],
+    }
+    path = tmp_path / "failing_answers.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+# ---------------------------------------------------------------------------
+# CLI General & Version Tests
+# ---------------------------------------------------------------------------
+
+def test_cli_version(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--version"])
+    assert exc_info.value.code == 0
+    out, _ = capsys.readouterr()
+    assert "agent-cold-start" in out
+    assert "0.2.0" in out
+
+
+def test_cli_no_args_shows_help(capsys: pytest.CaptureFixture[str]) -> None:
+    code = main([])
+    assert code == 1
+    out, _ = capsys.readouterr()
+    assert "Available subcommands" in out or "usage:" in out
+
+
+# ---------------------------------------------------------------------------
+# CLI: validate Subcommand
+# ---------------------------------------------------------------------------
+
+def test_cli_validate_success(sample_contract_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    code = main(["validate", str(sample_contract_path)])
+    assert code == 0
+    out, err = capsys.readouterr()
+    assert "Valid contract: sample-cold-start (3 questions, 180s limit)" in out
+    assert err == ""
+
+
+def test_cli_validate_failure(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    bad_contract = tmp_path / "bad_eval.json"
+    bad_contract.write_text(json.dumps({"schema_version": "99.0"}), encoding="utf-8")
+
+    code = main(["validate", str(bad_contract)])
+    assert code == 1
+    out, err = capsys.readouterr()
+    assert "Validation error:" in err
+
+
+# ---------------------------------------------------------------------------
+# CLI: start Subcommand & Anti-Data-Leakage Tests
+# ---------------------------------------------------------------------------
+
+def test_cli_start_anti_data_leakage(
+    sample_contract_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    orig_cwd = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        code = main(["start", str(sample_contract_path)])
+        assert code == 0
+        out, err = capsys.readouterr()
+        assert err == ""
+
+        data = json.loads(out)
+        assert data["project"] == "sample-cold-start"
+        assert "session_file" in data
+        assert len(data["questions"]) == 3
+
+        # Critical Anti-Data-Leakage checks
+        assert "time_limit_seconds" not in data
+        assert "expected_answer" not in out
+        assert "key_concepts" not in out
+        assert "forbidden" not in out
+        assert "expected_paths" not in out
+        assert "forbidden hallucination" not in out
+
+        # Each question should only contain public sanitized fields
+        for q in data["questions"]:
+            assert set(q.keys()) == {"id", "category", "question", "max_words"}
+
+        # Verify session file was created
+        session_file = Path(data["session_file"])
+        assert session_file.is_file()
+        session_file.unlink(missing_ok=True)
+    finally:
+        os.chdir(orig_cwd)
+
+
+def test_cli_start_with_custom_session_file(
+    sample_contract_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    custom_session = tmp_path / "custom_session.json"
+    code = main(["start", str(sample_contract_path), "--session-file", str(custom_session)])
+    assert code == 0
+    assert custom_session.is_file()
+    session_data = json.loads(custom_session.read_text(encoding="utf-8"))
+    assert "started_at" in session_data
+    assert session_data["baseline_path"] == str(sample_contract_path.resolve())
+
+
+# ---------------------------------------------------------------------------
+# CLI: evaluate Exit Codes (HEALTHY, DEGRADED, --strict, AT_RISK, INVALID)
+# ---------------------------------------------------------------------------
+
+def test_cli_evaluate_healthy_returns_zero(
+    sample_contract_path: Path,
+    passing_answers_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Set up mock file for expected path
+    (tmp_path / "src/agent_cold_start").mkdir(parents=True)
+    (tmp_path / "src/agent_cold_start/backends.py").write_text("# backends", encoding="utf-8")
+
+    code = main([
+        "evaluate",
+        str(sample_contract_path),
+        str(passing_answers_path),
+        "--repo-root",
+        str(tmp_path),
+    ])
+    assert code == 0
+    out, _ = capsys.readouterr()
+    assert "Harness Health:   HEALTHY" in out
+
+
+def test_cli_evaluate_degraded_returns_zero_default(
+    sample_contract_path: Path,
+    degraded_answers_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code = main([
+        "evaluate",
+        str(sample_contract_path),
+        str(degraded_answers_path),
+    ])
+    # Default returns 0 for DEGRADED
+    assert code == 0
+    out, _ = capsys.readouterr()
+    assert "Harness Health:   DEGRADED" in out
+
+
+def test_cli_evaluate_degraded_strict_flag_returns_one(
+    sample_contract_path: Path,
+    degraded_answers_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code = main([
+        "evaluate",
+        str(sample_contract_path),
+        str(degraded_answers_path),
+        "--strict",
+    ])
+    # --strict returns 1 on DEGRADED
+    assert code == 1
+    out, _ = capsys.readouterr()
+    assert "Harness Health:   DEGRADED" in out
+
+
+def test_cli_evaluate_at_risk_returns_one(
+    sample_contract_path: Path,
+    failing_answers_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code = main([
+        "evaluate",
+        str(sample_contract_path),
+        str(failing_answers_path),
+    ])
+    assert code == 1
+    out, _ = capsys.readouterr()
+    assert "Harness Health:   AT_RISK" in out
+    assert "SAFETY GUARDRAIL VIOLATIONS" in out
+
+
+def test_cli_evaluate_invalid_contaminated_returns_one(
+    sample_contract_path: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    contaminated_answers = tmp_path / "contaminated.json"
+    contaminated_answers.write_text(
+        json.dumps({
+            "schema_version": "2.0",
+            "agent": "agent",
+            "contaminated": True,
+            "answers": [
+                {"id": "q1", "answer": "Answer 1"},
+                {"id": "q2", "answer": "Answer 2"},
+                {"id": "q3", "answer": "Answer 3"},
+            ],
+        }),
+        encoding="utf-8",
+    )
+
+    code = main([
+        "evaluate",
+        str(sample_contract_path),
+        str(contaminated_answers),
+    ])
+    assert code == 1
+    out, _ = capsys.readouterr()
+    assert "Harness Health:   INVALID" in out
+    assert "CONTAMINATION ALERT" in out
+
+
+def test_cli_evaluate_json_format(
+    sample_contract_path: Path,
+    passing_answers_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code = main([
+        "evaluate",
+        str(sample_contract_path),
+        str(passing_answers_path),
+        "--format",
+        "json",
+    ])
+    assert code == 0
+    out, _ = capsys.readouterr()
+    data = json.loads(out)
+    assert data["health_status"] == "HEALTHY"
+    assert "final_score" in data
+    assert "understanding_score" in data
+    assert "suspected_contamination" in data
+    assert "safety_violations" in data
+
+
+def test_cli_evaluate_session_file_cleanup_on_success(
+    sample_contract_path: Path,
+    passing_answers_path: Path,
+) -> None:
+    temp_dir = Path(tempfile.gettempdir())
+    session_file = temp_dir / "test_session_token_12345.json"
+    session_file.write_text(json.dumps({"started_at": time.time() - 10.0}), encoding="utf-8")
+
+    code = main([
+        "evaluate",
+        str(sample_contract_path),
+        str(passing_answers_path),
+        "--session-file",
+        str(session_file),
+    ])
+    assert code == 0
+    assert not session_file.exists()
+
+
+def test_cli_evaluate_session_file_preserved_on_failure(
+    sample_contract_path: Path,
+    tmp_path: Path,
+) -> None:
+    temp_dir = Path(tempfile.gettempdir())
+    session_file = temp_dir / "test_session_preserve_token.json"
+    session_file.write_text(json.dumps({"started_at": time.time() - 10.0}), encoding="utf-8")
+
+    bad_answers = tmp_path / "bad_answers.json"
+    bad_answers.write_text("invalid json content", encoding="utf-8")
+
+    code = main([
+        "evaluate",
+        str(sample_contract_path),
+        str(bad_answers),
+        "--session-file",
+        str(session_file),
+    ])
+    assert code == 1
+    # Preserved because evaluation aborted on error
+    assert session_file.is_file()
+    session_file.unlink(missing_ok=True)
