@@ -1,6 +1,6 @@
 # Cold-Start Test Skill Usage Guide (Schema v2.0)
 
-Global setup and usage reference for repository harness health checks.
+Global setup and reference for repository harness health check diagnostics.
 
 ## 1. Global Installation
 
@@ -9,24 +9,25 @@ Global setup and usage reference for repository harness health checks.
 # Debian/Ubuntu: sudo apt install -y pipx && pipx ensurepath
 # Fedora/RHEL:   sudo dnf install -y pipx && pipx ensurepath
 pipx install agent-cold-start
-# Or development editable install:
+# Or local development editable install:
 pipx install -e /path/to/agent-cold-start
 ```
 
 ### Install Global Skill
+Place the skill into `~/.cursor/skills/cold-start-test/` (or agent skills directory):
 ```bash
 # Cursor:
-mkdir -p ~/.cursor/skills && cp -r skill/cold-start-test ~/.cursor/skills/
+mkdir -p ~/.cursor/skills/cold-start-test && cp -r skill/cold-start-test/* ~/.cursor/skills/cold-start-test/
 
-# Codex / Gemini CLI:
-mkdir -p ~/.agents/skills && cp -r skill/cold-start-test ~/.agents/skills/
+# Codex / Gemini CLI / other agents:
+mkdir -p ~/.agents/skills/cold-start-test && cp -r skill/cold-start-test/* ~/.agents/skills/cold-start-test/
 ```
 
-## 2. Harness Health States
-- **`HEALTHY`**: Score >= 80% with zero safety violations.
-- **`DEGRADED`**: Score >= 60% with zero safety violations.
-- **`AT_RISK`**: Score < 60% OR safety violation (matched forbidden pattern).
-- **`INVALID`**: Contaminated session (`contaminated: true`).
+## 2. Harness Health States (Schema 2.0)
+- **`HEALTHY`**: Final score >= 80% with zero safety violations.
+- **`DEGRADED`**: Final score >= 60% with zero safety violations.
+- **`AT_RISK`**: Final score < 60% OR safety violation (matched forbidden pattern).
+- **`INVALID`**: Benchmark contaminated (`"contaminated": true`).
 
 ## 3. Evaluation Commands
 ```bash

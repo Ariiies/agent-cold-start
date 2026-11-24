@@ -23,3 +23,7 @@
 - [x] **Task 9 — Diagnostic Reporter & CLI Exit Codes (`reporter.py`, `cli.py`):** Redesign text diagnostic report, update JSON report, implement `--strict` and health-based exit codes.
 - [x] **Task 10 — Anti-Contamination Skill Hardening (`SKILL.md`):** Harden skill against pre-read contamination and single-shot evaluation rules (< 90 lines).
 - [x] **Task 11 — Documentation, Examples & Test Suite Verification:** Update examples to Schema 2.0, update `README.md` and `usage.md`, expand test suite across all 4 health states and CLI exit codes, and verify `python -m pytest -q`.
+
+## Skill Sync — Schema v2.0 Alignment
+- [x] **Task 12 — Skill Documentation Rewrite:** Rewrite `skill/cold-start-test/SKILL.md` (< 90 lines) and sync `references/usage.md` (< 45 lines) to Schema 2.0 Harness Health Check.
+
