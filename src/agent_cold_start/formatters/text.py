@@ -1,15 +1,8 @@
-"""Report formatting functions for evaluation results (Schema v2.0 / v2.1).
-
-Supports terminal scannable Harness Health Diagnostic reports and
-machine-readable JSON output.
-"""
+"""Terminal text report formatter for evaluation results."""
 
 from __future__ import annotations
 
-import dataclasses
-import json
-
-from agent_cold_start.evaluator import EvaluationReport
+from agent_cold_start.models.report import EvaluationReport
 
 
 def format_text_report(report: EvaluationReport) -> str:
@@ -153,19 +146,4 @@ def format_text_report(report: EvaluationReport) -> str:
     return "\n".join(lines)
 
 
-def format_json_report(report: EvaluationReport) -> str:
-    """Format an EvaluationReport as pretty-printed JSON.
-
-    Args:
-        report: The EvaluationReport instance to serialize.
-
-    Returns:
-        JSON string indented with 2 spaces.
-    """
-    return json.dumps(dataclasses.asdict(report), indent=2)
-
-
-__all__ = [
-    "format_json_report",
-    "format_text_report",
-]
+__all__ = ["format_text_report"]

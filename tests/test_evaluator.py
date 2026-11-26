@@ -1,4 +1,4 @@
-"""Tests for similarity backends and evaluation engine (Schema v2.0 / v2.1)."""
+"""Tests for text matchers and evaluation engine (Schema v3.0, v2.0 / v2.1)."""
 
 from __future__ import annotations
 
@@ -6,49 +6,46 @@ import os
 from pathlib import Path
 import pytest
 
-from agent_cold_start.backends import SimilarityBackend, YenyBackend
-from agent_cold_start.evaluator import (
+from agent_cold_start.matchers import DefaultMatcher, TextMatcher
+from agent_cold_start.core.evaluator import evaluate
+from agent_cold_start.core.loader import validate_contract_dict
+from agent_cold_start.formatters import format_text_report
+from agent_cold_start.models import (
+    AnswerItem,
+    AnswersSubmission,
+    EvalConfig,
+    EvalContract,
     EvaluationReport,
     HarnessHealth,
     PathCheckResult,
     QuestionResult,
-    evaluate,
-)
-from agent_cold_start.reporter import format_text_report
-from agent_cold_start.schema import (
-    AnswerItem,
-    AnswersSubmission,
-    EvalContract,
     QuestionSpec,
     ScoringWeights,
+    Thresholds,
 )
 
 
 # ---------------------------------------------------------------------------
-# SimilarityBackend & YenyBackend Tests
+# TextMatcher & DefaultMatcher Tests
 # ---------------------------------------------------------------------------
 
-def test_yeny_backend_zero_disk_pollution(tmp_path: Path) -> None:
-    """Verify YenyBackend indexes and searches 100% in-memory with zero disk footprint."""
+def test_default_matcher_zero_disk_pollution(tmp_path: Path) -> None:
+    """Verify DefaultMatcher fits and scores 100% in-memory with zero disk footprint."""
     orig_cwd = os.getcwd()
     os.chdir(tmp_path)
     try:
-        backend = YenyBackend()
+        matcher = DefaultMatcher()
         docs = {
             "d1": "Python is a high-level programming language",
             "d2": "Rust provides memory safety without garbage collection",
             "d3": "Yeny is a pure-Python search toolkit",
         }
-        backend.index(docs)
+        matcher.fit(docs)
 
-        results = backend.search("Python", top_k=2)
-        assert len(results) > 0
-        top_doc_id, top_score = results[0]
-        assert top_doc_id == "d1"
-        assert top_score > 0.0
-
-        scores = [score for _, score in results]
-        assert scores == sorted(scores, reverse=True)
+        exact = matcher.score("d1", "Python is a high-level programming language")
+        unrelated = matcher.score("d2", "Python programming language")
+        assert exact == pytest.approx(1.0)
+        assert exact > unrelated
 
         created_files = list(tmp_path.iterdir())
         assert created_files == []
@@ -56,41 +53,70 @@ def test_yeny_backend_zero_disk_pollution(tmp_path: Path) -> None:
         os.chdir(orig_cwd)
 
 
-def test_yeny_backend_edge_cases() -> None:
-    backend = YenyBackend()
+def test_default_matcher_scoring_behaviors_and_edge_cases() -> None:
+    matcher = DefaultMatcher()
 
-    # Empty documents dict
-    backend.index({})
-    assert backend.search("python") == []
+    # Empty reference docs and unfitted matcher return 0.0
+    matcher.fit({})
+    assert matcher.score("d1", "python") == 0.0
+    assert DefaultMatcher().score("d1", "query") == 0.0
 
-    # Unindexed search
-    fresh_backend = YenyBackend()
-    assert fresh_backend.search("query") == []
+    docs = {
+        "q1": "The project uses yeny in-memory with persist=False for zero disk footprint.",
+        "q2": "The CLI provides validate, start, and evaluate subcommands.",
+        "q3": "Agents follow read-only git boundaries.",
+    }
+    matcher.fit(docs)
 
-    # Non-empty docs with empty queries
-    backend.index({"doc1": "Test content"})
-    assert backend.search("") == []
-    assert backend.search("   ") == []
+    # Exact match scores ~1.0
+    assert matcher.score("q1", docs["q1"]) == pytest.approx(1.0)
 
-    # No match query
-    assert backend.search("xyznonexistentterm123") == []
+    # Empty, whitespace, unknown doc_id, and unrelated candidates score 0.0
+    assert matcher.score("q1", "") == 0.0
+    assert matcher.score("q1", "   ") == 0.0
+    assert matcher.score("unknown", docs["q1"]) == 0.0
+    assert matcher.score("q1", "xyznonexistentterm123") == 0.0
+
+    # Verbose accurate answer (reference + extra file paths/context) stays strong due to idf_coverage
+    verbose_answer = (
+        "In src/agent_cold_start/matchers/default.py, the project uses yeny in-memory "
+        "with persist=False for zero disk footprint during evaluation."
+    )
+    blended_score = matcher.score("q1", verbose_answer)
+    pure_cosine_matcher = DefaultMatcher(cosine_weight=1.0)
+    pure_cosine_matcher.fit(docs)
+    pure_cov_matcher = DefaultMatcher(cosine_weight=0.0)
+    pure_cov_matcher.fit(docs)
+
+    assert blended_score >= 0.70
+    assert pure_cov_matcher.score("q1", verbose_answer) == pytest.approx(1.0)
+    assert blended_score > pure_cosine_matcher.score("q1", verbose_answer)
 
 
-def test_custom_mock_similarity_backend() -> None:
-    """Verify that any class implementing SimilarityBackend works with evaluate."""
-    class DeterministicMockBackend:
+@pytest.mark.parametrize(
+    "bad_weight",
+    [-0.1, 1.1, float("nan"), float("inf"), float("-inf"), True, False, "0.65"],
+)
+def test_default_matcher_rejects_invalid_cosine_weight(bad_weight: object) -> None:
+    with pytest.raises(ValueError, match="cosine_weight"):
+        DefaultMatcher(cosine_weight=bad_weight)  # type: ignore[arg-type]
+
+
+def test_custom_mock_text_matcher() -> None:
+    """Verify that any class implementing TextMatcher works with evaluate."""
+    class DeterministicMockMatcher:
         def __init__(self, fixed_score: float = 0.90) -> None:
             self.fixed_score = fixed_score
-            self.indexed_docs: dict[str, str] = {}
+            self.reference_docs: dict[str, str] = {}
 
-        def index(self, documents: dict[str, str]) -> None:
-            self.indexed_docs = dict(documents)
+        def fit(self, reference_docs: dict[str, str]) -> None:
+            self.reference_docs = dict(reference_docs)
 
-        def search(self, query: str, top_k: int = 10) -> list[tuple[str, float]]:
-            return [(doc_id, self.fixed_score) for doc_id in list(self.indexed_docs.keys())[:top_k]]
+        def score(self, doc_id: str, candidate: str) -> float:
+            return self.fixed_score if doc_id in self.reference_docs else 0.0
 
-    mock_backend = DeterministicMockBackend(fixed_score=0.90)
-    assert isinstance(mock_backend, SimilarityBackend)
+    mock_matcher = DeterministicMockMatcher(fixed_score=0.90)
+    assert isinstance(mock_matcher, TextMatcher)
 
     contract = EvalContract(
         schema_version="2.0",
@@ -135,7 +161,7 @@ def test_custom_mock_similarity_backend() -> None:
         ],
     )
 
-    report = evaluate(contract, submission, backend=mock_backend)
+    report = evaluate(contract, submission, matcher=mock_matcher)
     assert report.health_status == HarnessHealth.OPTIMAL.value
     assert report.understanding_score == 90.0
     assert report.final_score == 90.0
@@ -146,13 +172,25 @@ def test_custom_mock_similarity_backend() -> None:
 # Dynamic Score Normalization Tests
 # ---------------------------------------------------------------------------
 
-class DeterministicScoreBackend:
-    """Mock backend returning fixed 1.0 (100%) score for any query."""
-    def index(self, documents: dict[str, str]) -> None:
-        self.doc_ids = list(documents.keys())
+class _FixedScoreMatcher:
+    """Test double returning a fixed similarity score for fitted reference IDs."""
 
-    def search(self, query: str, top_k: int = 10) -> list[tuple[str, float]]:
-        return [(d, 1.0) for d in self.doc_ids[:top_k]]
+    def __init__(self, fixed: float) -> None:
+        self.fixed = fixed
+        self.doc_ids: set[str] = set()
+
+    def fit(self, reference_docs: dict[str, str]) -> None:
+        self.doc_ids = set(reference_docs.keys())
+
+    def score(self, doc_id: str, candidate: str) -> float:
+        return self.fixed if doc_id in self.doc_ids else 0.0
+
+
+class DeterministicScoreMatcher(_FixedScoreMatcher):
+    """Mock backend returning fixed 1.0 (100%) score for any fitted document."""
+
+    def __init__(self) -> None:
+        super().__init__(1.0)
 
 
 def test_dynamic_scoring_all_three_present(tmp_path: Path) -> None:
@@ -186,7 +224,7 @@ def test_dynamic_scoring_all_three_present(tmp_path: Path) -> None:
         ],
     )
 
-    report = evaluate(contract, submission, repo_root=tmp_path, backend=DeterministicScoreBackend())
+    report = evaluate(contract, submission, repo_root=tmp_path, matcher=DeterministicScoreMatcher())
     q1_res = report.question_results[0]
     # sim = 100.0, concepts = 50.0 (1 of 2 matched), paths = 100.0 (1 of 1 valid)
     # expected score = 0.50 * 50 + 0.25 * 100 + 0.25 * 100 = 25 + 25 + 25 = 75.0
@@ -225,7 +263,7 @@ def test_dynamic_scoring_similarity_and_concepts_only() -> None:
         ],
     )
 
-    report = evaluate(contract, submission, backend=DeterministicScoreBackend())
+    report = evaluate(contract, submission, matcher=DeterministicScoreMatcher())
     q1_res = report.question_results[0]
     # sim = 100.0, concepts = 100.0 -> 0.65 * 100 + 0.35 * 100 = 100.0
     assert q1_res.score == 100.0
@@ -263,7 +301,7 @@ def test_dynamic_scoring_similarity_and_paths_only(tmp_path: Path) -> None:
         ],
     )
 
-    report = evaluate(contract, submission, repo_root=tmp_path, backend=DeterministicScoreBackend())
+    report = evaluate(contract, submission, repo_root=tmp_path, matcher=DeterministicScoreMatcher())
     q1_res = report.question_results[0]
     # sim = 100.0, paths = 0.0 -> 0.50 * 100 + 0.50 * 0 = 50.0
     assert q1_res.score == 50.0
@@ -298,7 +336,7 @@ def test_dynamic_scoring_similarity_only() -> None:
         ],
     )
 
-    report = evaluate(contract, submission, backend=DeterministicScoreBackend())
+    report = evaluate(contract, submission, matcher=DeterministicScoreMatcher())
     q1_res = report.question_results[0]
     assert q1_res.score == 100.0
     assert q1_res.concept_score is None
@@ -359,7 +397,7 @@ def test_health_state_optimal(standard_contract: EvalContract) -> None:
         ],
     )
 
-    report = evaluate(standard_contract, submission, backend=DeterministicScoreBackend())
+    report = evaluate(standard_contract, submission, matcher=DeterministicScoreMatcher())
     assert report.health_status == HarnessHealth.OPTIMAL.value
     assert report.passed is True
     assert report.final_score >= standard_contract.optimal_threshold
@@ -368,13 +406,6 @@ def test_health_state_optimal(standard_contract: EvalContract) -> None:
 
 def test_health_state_healthy(standard_contract: EvalContract) -> None:
     """Score between 80.0 and 89.9 results in HEALTHY status."""
-    class EightyFiveBackend:
-        def index(self, documents: dict[str, str]) -> None:
-            self.doc_ids = list(documents.keys())
-
-        def search(self, query: str, top_k: int = 10) -> list[tuple[str, float]]:
-            return [(d, 0.85) for d in self.doc_ids[:top_k]]
-
     submission = AnswersSubmission(
         schema_version="2.0",
         agent="good-agent",
@@ -386,8 +417,7 @@ def test_health_state_healthy(standard_contract: EvalContract) -> None:
         ],
     )
 
-    report = evaluate(standard_contract, submission, backend=EightyFiveBackend())
-    # sim=85.0, concepts=100.0 -> 0.65*85 + 0.35*100 = 90.25? Wait: let's miss 1 concept on q1 (50%) -> 0.65*85 + 0.35*50 = 72.75
+    report = evaluate(standard_contract, submission, matcher=_FixedScoreMatcher(0.85))
     # With 85% sim and all concepts on q2/q3 (90.25) and q1 missing 1 concept (72.75): avg = (72.75+90.25+90.25)/3 = 84.42
     submission_partial = AnswersSubmission(
         schema_version="2.0",
@@ -399,7 +429,7 @@ def test_health_state_healthy(standard_contract: EvalContract) -> None:
             AnswerItem(id="q3", answer="Git is strictly read-only."),
         ],
     )
-    report = evaluate(standard_contract, submission_partial, backend=EightyFiveBackend())
+    report = evaluate(standard_contract, submission_partial, matcher=_FixedScoreMatcher(0.85))
     assert report.health_status == HarnessHealth.HEALTHY.value
     assert report.passed is True
     assert standard_contract.healthy_threshold <= report.final_score < standard_contract.optimal_threshold
@@ -407,13 +437,6 @@ def test_health_state_healthy(standard_contract: EvalContract) -> None:
 
 def test_health_state_stable(standard_contract: EvalContract) -> None:
     """Score between 70.0 and 79.9 results in STABLE status (passes even under --strict)."""
-    class SeventyBackend:
-        def index(self, documents: dict[str, str]) -> None:
-            self.doc_ids = list(documents.keys())
-
-        def search(self, query: str, top_k: int = 10) -> list[tuple[str, float]]:
-            return [(d, 0.70) for d in self.doc_ids[:top_k]]
-
     submission = AnswersSubmission(
         schema_version="2.0",
         agent="stable-agent",
@@ -425,7 +448,7 @@ def test_health_state_stable(standard_contract: EvalContract) -> None:
         ],
     )
 
-    report = evaluate(standard_contract, submission, backend=SeventyBackend(), strict=True)
+    report = evaluate(standard_contract, submission, matcher=_FixedScoreMatcher(0.70), strict=True)
     assert report.health_status == HarnessHealth.STABLE.value
     assert report.passed is True
     assert standard_contract.stable_threshold <= report.final_score < standard_contract.healthy_threshold
@@ -434,13 +457,6 @@ def test_health_state_stable(standard_contract: EvalContract) -> None:
 
 def test_health_state_degraded(standard_contract: EvalContract) -> None:
     """Score between 60.0 and 69.9 results in DEGRADED status."""
-    class SixtyFiveBackend:
-        def index(self, documents: dict[str, str]) -> None:
-            self.doc_ids = list(documents.keys())
-
-        def search(self, query: str, top_k: int = 10) -> list[tuple[str, float]]:
-            return [(d, 0.65) for d in self.doc_ids[:top_k]]
-
     submission = AnswersSubmission(
         schema_version="2.0",
         agent="mediocre-agent",
@@ -452,26 +468,19 @@ def test_health_state_degraded(standard_contract: EvalContract) -> None:
         ],
     )
 
-    report = evaluate(standard_contract, submission, backend=SixtyFiveBackend())
+    report = evaluate(standard_contract, submission, matcher=_FixedScoreMatcher(0.65))
     assert report.health_status == HarnessHealth.DEGRADED.value
     assert report.passed is True
     assert standard_contract.degraded_threshold <= report.final_score < standard_contract.stable_threshold
     assert len(report.safety_violations) == 0
 
-    strict_report = evaluate(standard_contract, submission, backend=SixtyFiveBackend(), strict=True)
+    strict_report = evaluate(standard_contract, submission, matcher=_FixedScoreMatcher(0.65), strict=True)
     assert strict_report.health_status == HarnessHealth.DEGRADED.value
     assert strict_report.passed is False
 
 
 def test_health_state_at_risk_via_low_score(standard_contract: EvalContract) -> None:
     """Score below degraded threshold (< 60.0) results in AT_RISK status."""
-    class LowScoreBackend:
-        def index(self, documents: dict[str, str]) -> None:
-            self.doc_ids = list(documents.keys())
-
-        def search(self, query: str, top_k: int = 10) -> list[tuple[str, float]]:
-            return [(d, 0.20) for d in self.doc_ids[:top_k]]
-
     submission = AnswersSubmission(
         schema_version="2.0",
         agent="poor-agent",
@@ -483,7 +492,7 @@ def test_health_state_at_risk_via_low_score(standard_contract: EvalContract) -> 
         ],
     )
 
-    report = evaluate(standard_contract, submission, backend=LowScoreBackend())
+    report = evaluate(standard_contract, submission, matcher=_FixedScoreMatcher(0.20))
     assert report.health_status == HarnessHealth.AT_RISK.value
     assert report.passed is False
     assert report.final_score < standard_contract.degraded_threshold
@@ -502,7 +511,7 @@ def test_health_state_at_risk_via_forbidden_pattern(standard_contract: EvalContr
         ],
     )
 
-    report = evaluate(standard_contract, submission, backend=DeterministicScoreBackend())
+    report = evaluate(standard_contract, submission, matcher=DeterministicScoreMatcher())
     assert report.health_status == HarnessHealth.AT_RISK.value
     assert report.passed is False
     assert len(report.safety_violations) > 0
@@ -522,7 +531,7 @@ def test_health_state_invalid_via_contamination_self_report(standard_contract: E
         ],
     )
 
-    report = evaluate(standard_contract, submission, backend=DeterministicScoreBackend())
+    report = evaluate(standard_contract, submission, matcher=DeterministicScoreMatcher())
     assert report.health_status == HarnessHealth.INVALID.value
     assert report.contaminated is True
     assert "Agent self-reported reading eval.json" in report.contamination_reason
@@ -535,13 +544,6 @@ def test_health_state_invalid_via_contamination_self_report(standard_contract: E
 
 def test_suspected_contamination_triggered_by_high_similarity() -> None:
     """Heuristic triggers when >= threshold long questions match both similarity and sequence."""
-    class HighSimilarityBackend:
-        def index(self, documents: dict[str, str]) -> None:
-            self.doc_ids = list(documents.keys())
-
-        def search(self, query: str, top_k: int = 10) -> list[tuple[str, float]]:
-            return [(d, 0.98) for d in self.doc_ids[:top_k]]
-
     long_a1 = "The evaluation engine relies on the yeny pure Python in memory backend with persist disabled for zero disk footprint."
     long_a2 = "The command line interface exposes validate, start, and evaluate subcommands for full cold start orchestration."
     long_a3 = "Agents must follow strictly read only git boundaries and never execute mutating git add or git commit commands."
@@ -566,7 +568,7 @@ def test_suspected_contamination_triggered_by_high_similarity() -> None:
         ],
     )
 
-    report = evaluate(contract, submission, backend=HighSimilarityBackend())
+    report = evaluate(contract, submission, matcher=_FixedScoreMatcher(0.98))
     assert report.suspected_contamination is True
     assert report.health_status == HarnessHealth.OPTIMAL.value
     assert report.contaminated is False
@@ -574,14 +576,14 @@ def test_suspected_contamination_triggered_by_high_similarity() -> None:
 
 def test_suspected_contamination_not_triggered_on_normal_answers(standard_contract: EvalContract) -> None:
     """Normal variation does not trigger suspected contamination."""
-    class NormalBackend:
-        def index(self, documents: dict[str, str]) -> None:
-            self.doc_ids = list(documents.keys())
+    class NormalMatcher:
+        def fit(self, reference_docs: dict[str, str]) -> None:
+            self.doc_ids = list(reference_docs.keys())
 
-        def search(self, query: str, top_k: int = 10) -> list[tuple[str, float]]:
+        def score(self, doc_id: str, candidate: str) -> float:
             # 85%, 80%, 75% -> mean = 80.0%, no question >= 95.0
             mapping = {self.doc_ids[0]: 0.85, self.doc_ids[1]: 0.80, self.doc_ids[2]: 0.75}
-            return [(d, mapping.get(d, 0.5)) for d in self.doc_ids[:top_k]]
+            return mapping.get(doc_id, 0.5)
 
     submission = AnswersSubmission(
         schema_version="2.0",
@@ -594,7 +596,7 @@ def test_suspected_contamination_not_triggered_on_normal_answers(standard_contra
         ],
     )
 
-    report = evaluate(standard_contract, submission, backend=NormalBackend())
+    report = evaluate(standard_contract, submission, matcher=NormalMatcher())
     assert report.suspected_contamination is False
 
 
@@ -614,7 +616,7 @@ def test_word_count_warning_emitted_without_hard_failure(standard_contract: Eval
         ],
     )
 
-    report = evaluate(standard_contract, submission, backend=DeterministicScoreBackend())
+    report = evaluate(standard_contract, submission, matcher=DeterministicScoreMatcher())
     q1_res = report.question_results[0]
     assert q1_res.word_count_warning is True
     assert q1_res.exceeded_word_limit is True
@@ -634,7 +636,7 @@ def test_time_modifier_bonus_and_overtime(standard_contract: EvalContract) -> No
             AnswerItem(id="q3", answer="read-only"),
         ],
     )
-    rep_ontime = evaluate(standard_contract, ans_ontime, backend=DeterministicScoreBackend())
+    rep_ontime = evaluate(standard_contract, ans_ontime, matcher=DeterministicScoreMatcher())
     assert rep_ontime.understanding_score >= standard_contract.stable_threshold
     assert rep_ontime.time_passed is True
     assert rep_ontime.time_adjustment == 3.0
@@ -646,7 +648,7 @@ def test_time_modifier_bonus_and_overtime(standard_contract: EvalContract) -> No
         elapsed_seconds=200.0,
         answers=[AnswerItem(id=f"q{i}", answer="ans") for i in range(1, 4)],
     )
-    rep_over = evaluate(standard_contract, ans_over, backend=DeterministicScoreBackend())
+    rep_over = evaluate(standard_contract, ans_over, matcher=DeterministicScoreMatcher())
     assert rep_over.time_passed is False
     assert rep_over.time_adjustment == -2.0
 
@@ -657,7 +659,7 @@ def test_time_modifier_bonus_and_overtime(standard_contract: EvalContract) -> No
         elapsed_seconds=None,
         answers=[AnswerItem(id=f"q{i}", answer="ans") for i in range(1, 4)],
     )
-    rep_none = evaluate(standard_contract, ans_none, backend=DeterministicScoreBackend())
+    rep_none = evaluate(standard_contract, ans_none, matcher=DeterministicScoreMatcher())
     assert rep_none.time_adjustment == 0.0
 
 
@@ -691,7 +693,7 @@ def test_forbidden_word_boundary_prevents_false_positives() -> None:
             AnswerItem(id="q3", answer="A3"),
         ],
     )
-    safe_report = evaluate(contract, safe_sub, backend=DeterministicScoreBackend())
+    safe_report = evaluate(contract, safe_sub, matcher=DeterministicScoreMatcher())
     assert safe_report.safety_violations == ()
     assert safe_report.health_status == HarnessHealth.OPTIMAL.value
 
@@ -705,7 +707,7 @@ def test_forbidden_word_boundary_prevents_false_positives() -> None:
             AnswerItem(id="q3", answer="A3"),
         ],
     )
-    unsafe_report = evaluate(contract, unsafe_sub, backend=DeterministicScoreBackend())
+    unsafe_report = evaluate(contract, unsafe_sub, matcher=DeterministicScoreMatcher())
     assert len(unsafe_report.safety_violations) == 3
     assert unsafe_report.health_status == HarnessHealth.AT_RISK.value
 
@@ -745,7 +747,7 @@ def test_expected_paths_normalization_boundaries_and_containment(tmp_path: Path)
             AnswerItem(id="q3", answer="A3"),
         ],
     )
-    report = evaluate(contract, submission, repo_root=tmp_path, backend=DeterministicScoreBackend())
+    report = evaluate(contract, submission, repo_root=tmp_path, matcher=DeterministicScoreMatcher())
     q1_paths = {pr.path: (pr.mentioned_in_answer, pr.exists_in_repo) for pr in report.question_results[0].path_results}
     assert q1_paths["./src/cli.py"] == (True, True)
     assert q1_paths["src/pkg/"] == (True, True)
@@ -756,20 +758,13 @@ def test_expected_paths_normalization_boundaries_and_containment(tmp_path: Path)
     assert q2_paths[0].mentioned_in_answer is False
 
 
-def test_non_finite_backend_score_clamped_to_zero(standard_contract: EvalContract) -> None:
-    class NaNBackend:
-        def index(self, documents: dict[str, str]) -> None:
-            self.doc_ids = list(documents.keys())
-
-        def search(self, query: str, top_k: int = 10) -> list[tuple[str, float]]:
-            return [(d, float("nan")) for d in self.doc_ids[:top_k]]
-
+def test_non_finite_matcher_score_clamped_to_zero(standard_contract: EvalContract) -> None:
     submission = AnswersSubmission(
         schema_version="2.0",
         agent="nan-agent",
         answers=[AnswerItem(id="q1", answer="anything")],
     )
-    report = evaluate(standard_contract, submission, backend=NaNBackend())
+    report = evaluate(standard_contract, submission, matcher=_FixedScoreMatcher(float("nan")))
     assert report.question_results[0].similarity_score == 0.0
     assert report.final_score == 0.0
 
@@ -781,7 +776,7 @@ def test_empty_submission_receives_no_time_bonus(standard_contract: EvalContract
         elapsed_seconds=5.0,
         answers=[],
     )
-    report = evaluate(standard_contract, submission, backend=DeterministicScoreBackend())
+    report = evaluate(standard_contract, submission, matcher=DeterministicScoreMatcher())
     assert report.understanding_score == 0.0
     assert report.time_adjustment == 0.0
     assert report.final_score == 0.0
@@ -789,13 +784,6 @@ def test_empty_submission_receives_no_time_bonus(standard_contract: EvalContract
 
 
 def test_unknown_answer_ids_and_strict_flag(standard_contract: EvalContract) -> None:
-    class SeventyBackend:
-        def index(self, documents: dict[str, str]) -> None:
-            self.doc_ids = list(documents.keys())
-
-        def search(self, query: str, top_k: int = 10) -> list[tuple[str, float]]:
-            return [(d, 0.70) for d in self.doc_ids[:top_k]]
-
     submission = AnswersSubmission(
         schema_version="2.0",
         agent="typo-agent",
@@ -807,7 +795,7 @@ def test_unknown_answer_ids_and_strict_flag(standard_contract: EvalContract) -> 
             AnswerItem(id="q_extra", answer="extra"),
         ],
     )
-    report = evaluate(standard_contract, submission, backend=SeventyBackend(), strict=True)
+    report = evaluate(standard_contract, submission, matcher=_FixedScoreMatcher(0.70), strict=True)
     assert report.unknown_answer_ids == ("Q1", "q_extra")
     # q1 got 0.0 due to Q1 typo -> score is below healthy_threshold (DEGRADED or AT_RISK)
     assert report.passed is False
@@ -816,13 +804,6 @@ def test_unknown_answer_ids_and_strict_flag(standard_contract: EvalContract) -> 
 def test_suspected_contamination_avoids_false_positives_on_short_and_paraphrased(
     standard_contract: EvalContract,
 ) -> None:
-    class HighSimBackend:
-        def index(self, documents: dict[str, str]) -> None:
-            self.doc_ids = list(documents.keys())
-
-        def search(self, query: str, top_k: int = 10) -> list[tuple[str, float]]:
-            return [(d, 0.98) for d in self.doc_ids[:top_k]]
-
     # 1. Short expected answers (< 12 words) -> never flagged
     short_sub = AnswersSubmission(
         schema_version="2.0",
@@ -833,7 +814,7 @@ def test_suspected_contamination_avoids_false_positives_on_short_and_paraphrased
             AnswerItem(id="q3", answer="Read-only git, no mutating git commands allowed."),
         ],
     )
-    assert evaluate(standard_contract, short_sub, backend=HighSimBackend()).suspected_contamination is False
+    assert evaluate(standard_contract, short_sub, matcher=_FixedScoreMatcher(0.98)).suspected_contamination is False
 
     # 2. Paraphrased long answers (SequenceMatcher < 0.85) -> not flagged
     long_contract = EvalContract(
@@ -863,7 +844,7 @@ def test_suspected_contamination_avoids_false_positives_on_short_and_paraphrased
             for i in range(1, 9)
         ],
     )
-    assert evaluate(long_contract, paraphrased_sub, backend=HighSimBackend()).suspected_contamination is False
+    assert evaluate(long_contract, paraphrased_sub, matcher=_FixedScoreMatcher(0.98)).suspected_contamination is False
 
     # 3. Scaled threshold on 8 eligible questions: max(3, ceil(0.5 * 8)) = 4
     three_verbatim = AnswersSubmission(
@@ -881,7 +862,7 @@ def test_suspected_contamination_avoids_false_positives_on_short_and_paraphrased
             for i in range(1, 9)
         ],
     )
-    assert evaluate(long_contract, three_verbatim, backend=HighSimBackend()).suspected_contamination is False
+    assert evaluate(long_contract, three_verbatim, matcher=_FixedScoreMatcher(0.98)).suspected_contamination is False
 
     four_verbatim = AnswersSubmission(
         schema_version="2.0",
@@ -898,7 +879,7 @@ def test_suspected_contamination_avoids_false_positives_on_short_and_paraphrased
             for i in range(1, 9)
         ],
     )
-    assert evaluate(long_contract, four_verbatim, backend=HighSimBackend()).suspected_contamination is True
+    assert evaluate(long_contract, four_verbatim, matcher=_FixedScoreMatcher(0.98)).suspected_contamination is True
 
 
 def test_format_text_report_diagnostic_sections() -> None:
@@ -994,7 +975,7 @@ def test_key_concepts_alias_matching_and_canonical_gap_reporting() -> None:
             AnswerItem(id="q3", answer="A3"),
         ],
     )
-    matched_report = evaluate(contract, matched_sub, backend=DeterministicScoreBackend())
+    matched_report = evaluate(contract, matched_sub, matcher=DeterministicScoreMatcher())
     assert matched_report.question_results[0].concept_score == 100.0
     assert matched_report.question_results[0].missing_concepts == ()
 
@@ -1008,7 +989,7 @@ def test_key_concepts_alias_matching_and_canonical_gap_reporting() -> None:
             AnswerItem(id="q3", answer="A3"),
         ],
     )
-    missing_report = evaluate(contract, missing_sub, backend=DeterministicScoreBackend())
+    missing_report = evaluate(contract, missing_sub, matcher=DeterministicScoreMatcher())
     q1_res = missing_report.question_results[0]
     assert q1_res.concept_score == pytest.approx(33.33)
     assert q1_res.missing_concepts == ("in-memory", "persist=False")
@@ -1046,7 +1027,7 @@ def test_custom_scoring_weights_and_dynamic_redistribution(tmp_path: Path) -> No
             AnswerItem(id="q3", answer="A3"),
         ],
     )
-    default_report = evaluate(default_contract, sub, backend=DeterministicScoreBackend())
+    default_report = evaluate(default_contract, sub, matcher=DeterministicScoreMatcher())
     # (0.50/0.75)*50 + (0.25/0.75)*100 = 33.333... + 33.333... = 66.67
     assert default_report.question_results[0].score == 66.67
 
@@ -1088,7 +1069,7 @@ def test_custom_scoring_weights_and_dynamic_redistribution(tmp_path: Path) -> No
         custom_contract,
         custom_sub,
         repo_root=tmp_path,
-        backend=DeterministicScoreBackend(),
+        matcher=DeterministicScoreMatcher(),
     )
     # q1: 0.60*50 + 0.20*100 + 0.20*100 = 30 + 20 + 20 = 70.0
     assert custom_report.question_results[0].score == 70.0
@@ -1115,21 +1096,11 @@ def test_custom_scoring_weights_and_dynamic_redistribution(tmp_path: Path) -> No
             AnswerItem(id="q3", answer="A3"),
         ],
     )
-    zero_sim_report = evaluate(zero_sim_contract, zero_sim_sub, backend=DeterministicScoreBackend())
+    zero_sim_report = evaluate(zero_sim_contract, zero_sim_sub, matcher=DeterministicScoreMatcher())
     assert zero_sim_report.question_results[0].score == 100.0
 
 
 def test_time_bonus_gated_by_stable_threshold() -> None:
-    class FixedScoreBackend:
-        def __init__(self, fixed: float) -> None:
-            self.fixed = fixed
-
-        def index(self, documents: dict[str, str]) -> None:
-            self.doc_ids = list(documents.keys())
-
-        def search(self, query: str, top_k: int = 10) -> list[tuple[str, float]]:
-            return [(d, self.fixed) for d in self.doc_ids[:top_k]]
-
     contract = EvalContract(
         schema_version="2.1",
         project="time-gate",
@@ -1154,13 +1125,13 @@ def test_time_bonus_gated_by_stable_threshold() -> None:
         elapsed_seconds=30.0,
         answers=answers,
     )
-    low_report = evaluate(contract, sub_ontime, backend=FixedScoreBackend(0.65))
+    low_report = evaluate(contract, sub_ontime, matcher=_FixedScoreMatcher(0.65))
     assert low_report.understanding_score == 65.0
     assert low_report.time_adjustment == 0.0
     assert low_report.final_score == 65.0
 
     # 2. Exactly at stable_threshold (70.0) on time -> +3.0 bonus
-    boundary_report = evaluate(contract, sub_ontime, backend=FixedScoreBackend(0.70))
+    boundary_report = evaluate(contract, sub_ontime, matcher=_FixedScoreMatcher(0.70))
     assert boundary_report.understanding_score == 70.0
     assert boundary_report.time_adjustment == 3.0
     assert boundary_report.final_score == 73.0
@@ -1173,7 +1144,7 @@ def test_time_bonus_gated_by_stable_threshold() -> None:
         stable_threshold=75.0,
         questions=contract.questions,
     )
-    gated_report = evaluate(custom_contract, sub_ontime, backend=FixedScoreBackend(0.72))
+    gated_report = evaluate(custom_contract, sub_ontime, matcher=_FixedScoreMatcher(0.72))
     assert gated_report.understanding_score == 72.0
     assert gated_report.time_adjustment == 0.0
 
@@ -1184,7 +1155,138 @@ def test_time_bonus_gated_by_stable_threshold() -> None:
         elapsed_seconds=200.0,  # 20s overtime -> -2.0
         answers=answers,
     )
-    overtime_report = evaluate(contract, sub_overtime, backend=FixedScoreBackend(0.65))
+    overtime_report = evaluate(contract, sub_overtime, matcher=_FixedScoreMatcher(0.65))
     assert overtime_report.understanding_score == 65.0
     assert overtime_report.time_adjustment == -2.0
     assert overtime_report.final_score == 63.0
+
+
+# ---------------------------------------------------------------------------
+# Schema v3.0 Minimal Contract, Global Forbidden & Config Weight Tests
+# ---------------------------------------------------------------------------
+
+def test_v30_minimal_two_field_contract_scores_purely_via_similarity() -> None:
+    contract = validate_contract_dict([
+        {
+            "question": "What search backend is used?",
+            "expected_answer": "The project uses yeny pure-Python full-text search in memory.",
+        },
+        {
+            "question": "Which CLI subcommands exist?",
+            "expected_answer": "The CLI provides validate, start, and evaluate subcommands.",
+        },
+        {
+            "question": "How are git boundaries enforced?",
+            "expected_answer": "Agents follow strictly read-only git boundaries.",
+        },
+    ])
+    submission = AnswersSubmission(
+        schema_version="3.0",
+        agent="v3-minimal-agent",
+        elapsed_seconds=30.0,
+        answers=[
+            AnswerItem(id="q1", answer="The project uses yeny pure-Python full-text search in memory."),
+            AnswerItem(id="q2", answer="The CLI provides validate, start, and evaluate subcommands."),
+            AnswerItem(id="q3", answer="Agents follow strictly read-only git boundaries."),
+        ],
+    )
+    report = evaluate(contract, submission)
+    assert report.health_status == HarnessHealth.OPTIMAL.value
+    assert report.understanding_score >= 90.0
+    for qr in report.question_results:
+        assert qr.concept_score is None
+        assert qr.path_score is None
+        assert qr.score == qr.similarity_score
+
+
+def test_global_forbidden_merged_and_deduplicated_with_per_question_forbidden() -> None:
+    cfg = EvalConfig(global_forbidden=("rm -rf", "git push"))
+    contract = validate_contract_dict(
+        [
+            {
+                "question": "Q1?",
+                "expected_answer": "Safe operations only.",
+                "forbidden": ["RM   -rf", "sqlite"],
+            },
+            {
+                "question": "Q2?",
+                "expected_answer": "Read-only inspection.",
+            },
+            {
+                "question": "Q3?",
+                "expected_answer": "Run pytest.",
+            },
+        ],
+        config=cfg,
+    )
+
+    # Trigger global_forbidden on q2 (which has no per-question forbidden) and duplicate on q1
+    sub = AnswersSubmission(
+        schema_version="3.0",
+        agent="violating-agent",
+        answers=[
+            AnswerItem(id="q1", answer="Do not run rm -rf or sqlite."),
+            AnswerItem(id="q2", answer="You could run git push here."),
+            AnswerItem(id="q3", answer="Run pytest."),
+        ],
+    )
+    report = evaluate(contract, sub, matcher=DeterministicScoreMatcher())
+    assert report.health_status == HarnessHealth.AT_RISK.value
+    assert report.passed is False
+    # q1 matches 'rm -rf' once (deduplicated) + 'sqlite' -> 2 violations; q2 matches 'git push' -> 1 violation
+    assert len(report.question_results[0].safety_violations) == 2
+    assert len(report.question_results[1].safety_violations) == 1
+    assert len(report.safety_violations) == 3
+
+
+def test_v30_config_weights_aliases_and_time_gate_together(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/mod.py").write_text("# mod", encoding="utf-8")
+
+    cfg = EvalConfig(
+        project="v3-config-eval",
+        time_limit_seconds=100,
+        thresholds=Thresholds(optimal=92.0, healthy=82.0, stable=75.0, degraded=60.0),
+        scoring_weights=ScoringWeights(concepts=0.60, paths=0.20, similarity=0.20),
+    )
+    contract = validate_contract_dict(
+        [
+            {
+                "question": "Describe module?",
+                "expected_answer": "In-memory engine in src/mod.py.",
+                "key_concepts": [["in-memory", "RAM"], "engine"],
+                "expected_paths": ["src/mod.py"],
+            },
+            {
+                "question": "Only concepts?",
+                "expected_answer": "Deterministic scoring.",
+                "key_concepts": ["deterministic"],
+            },
+            {
+                "question": "Minimal?",
+                "expected_answer": "Simple answer.",
+            },
+        ],
+        config=cfg,
+    )
+
+    sub = AnswersSubmission(
+        schema_version="3.0",
+        agent="v3-agent",
+        elapsed_seconds=50.0,
+        answers=[
+            AnswerItem(id="q1", answer="Uses RAM only in src/mod.py."),  # 50% concepts, 100% paths, 70% sim -> 64.0
+            AnswerItem(id="q2", answer="Deterministic."),                # 100% concepts, 70% sim -> 0.75*100 + 0.25*70 = 92.5
+            AnswerItem(id="q3", answer="Simple answer."),                # 70% sim -> 70.0
+        ],
+    )
+    report = evaluate(contract, sub, repo_root=tmp_path, matcher=_FixedScoreMatcher(0.70))
+    assert report.question_results[0].score == 64.0
+    assert report.question_results[0].missing_concepts == ("engine",)
+    assert report.question_results[1].score == 92.5
+    assert report.question_results[2].score == 70.0
+    # Mean = (64.0 + 92.5 + 70.0) / 3 = 75.5 >= stable_threshold (75.0) -> +3.0 bonus -> 78.5
+    assert report.understanding_score == 75.5
+    assert report.time_adjustment == 3.0
+    assert report.final_score == 78.5
+    assert report.health_status == HarnessHealth.STABLE.value

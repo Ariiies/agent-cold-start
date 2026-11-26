@@ -10,12 +10,12 @@ import time
 import pytest
 
 from agent_cold_start.cli import main
-from agent_cold_start.evaluator import (
+from agent_cold_start.formatters import format_json_report, format_text_report
+from agent_cold_start.models import (
     EvaluationReport,
     HarnessHealth,
     QuestionResult,
 )
-from agent_cold_start.reporter import format_json_report, format_text_report
 
 
 @pytest.fixture
@@ -102,11 +102,11 @@ def stable_answers_path(tmp_path: Path) -> Path:
         "answers": [
             {
                 "id": "q1",
-                "answer": "Search backend in src/agent_cold_start/backends.py.",
+                "answer": "Search backend uses yeny in src/agent_cold_start/backends.py.",
             },
             {
                 "id": "q2",
-                "answer": "The CLI is invoked via agent-cold-start entrypoint.",
+                "answer": "The CLI is invoked via agent-cold-start.",
             },
             {
                 "id": "q3",
@@ -126,7 +126,7 @@ def degraded_answers_path(tmp_path: Path) -> Path:
         "agent": "degraded-agent",
         "commit": "deg456",
         "contaminated": False,
-        "elapsed_seconds": 360.0,  # -12.0 overtime penalty pushes ~73.2% into DEGRADED (60-69.9%)
+        "elapsed_seconds": 180.0,  # Understanding ~67.1% (< 70% gate) stays DEGRADED (60-69.9%) with 0.0 bonus
         "answers": [
             {
                 "id": "q1",
@@ -824,3 +824,187 @@ def test_cli_start_includes_language_and_instructions_for_v21(
     assert "time_limit_seconds" not in start_out
 
     Path(data["session_file"]).unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------------------
+# Schema v3.0 CLI & --config Tests
+# ---------------------------------------------------------------------------
+
+def test_cli_v30_minimal_contract_without_config(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    eval_path = tmp_path / "eval.json"
+    eval_path.write_text(
+        json.dumps([
+            {"question": "What does module A do?", "expected_answer": "Module A parses contracts cleanly."},
+            {"question": "What does module B do?", "expected_answer": "Module B scores answers cleanly."},
+            {"question": "What does module C do?", "expected_answer": "Module C formats reports cleanly."},
+        ]),
+        encoding="utf-8",
+    )
+
+    assert main(["validate", str(eval_path)]) == 0
+    val_out, val_err = capsys.readouterr()
+    assert "Valid contract: default (3 questions, 180s limit)" in val_out
+    assert val_err == ""
+
+    assert main(["start", str(eval_path)]) == 0
+    start_out, _ = capsys.readouterr()
+    start_data = json.loads(start_out)
+    assert start_data["project"] == "default"
+    assert [q["id"] for q in start_data["questions"]] == ["q1", "q2", "q3"]
+    assert all(q["category"] == "general" and q["max_words"] == 60 for q in start_data["questions"])
+    assert "language" not in start_data
+    assert "file paths" in start_data["instructions"].lower()
+
+    answers_file = Path(start_data["answers_file"])
+    answers_file.write_text(
+        json.dumps({
+            "schema_version": "3.0",
+            "agent": "minimal-cli-agent",
+            "answers": [
+                {"id": "q1", "answer": "Module A parses contracts cleanly."},
+                {"id": "q2", "answer": "Module B scores answers cleanly."},
+                {"id": "q3", "answer": "Module C formats reports cleanly."},
+            ],
+        }),
+        encoding="utf-8",
+    )
+
+    try:
+        eval_code = main([
+            "evaluate",
+            str(eval_path),
+            str(answers_file),
+            "--session-file",
+            start_data["session_file"],
+            "--format",
+            "json",
+        ])
+        assert eval_code == 0
+        report = json.loads(capsys.readouterr().out)
+        assert report["health_status"] == "OPTIMAL"
+        assert report["project"] == "default"
+    finally:
+        Path(start_data["session_file"]).unlink(missing_ok=True)
+        answers_file.unlink(missing_ok=True)
+
+
+def test_cli_config_autodiscovery_and_explicit_override(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    eval_dir = tmp_path / "harness"
+    eval_dir.mkdir()
+    eval_path = eval_dir / "eval.json"
+    eval_path.write_text(
+        json.dumps([
+            {"question": "Q1?", "expected_answer": "Alpha answer."},
+            {"question": "Q2?", "expected_answer": "Beta answer."},
+            {"question": "Q3?", "expected_answer": "Gamma answer."},
+        ]),
+        encoding="utf-8",
+    )
+    sibling_cfg = eval_dir / "config.json"
+    sibling_cfg.write_text(
+        json.dumps({
+            "schema_version": "3.0",
+            "project": "auto-proj",
+            "language": "es",
+            "time_limit_seconds": 120,
+            "default_max_words": 40,
+            "global_forbidden": ["secret-sibling-ban"],
+        }),
+        encoding="utf-8",
+    )
+    override_cfg = tmp_path / "custom_config.json"
+    override_cfg.write_text(
+        json.dumps({
+            "schema_version": "3.0",
+            "project": "override-proj",
+            "language": "de",
+            "time_limit_seconds": 90,
+            "default_max_words": 25,
+            "global_forbidden": ["secret-override-ban"],
+        }),
+        encoding="utf-8",
+    )
+
+    # Auto-discovery on validate
+    assert main(["validate", str(eval_path)]) == 0
+    assert "Valid contract: auto-proj (3 questions, 120s limit)" in capsys.readouterr().out
+
+    # Explicit --config override on validate & start
+    assert main(["validate", str(eval_path), "--config", str(override_cfg)]) == 0
+    assert "Valid contract: override-proj (3 questions, 90s limit)" in capsys.readouterr().out
+
+    assert main(["start", str(eval_path), "--config", str(override_cfg)]) == 0
+    start_out = capsys.readouterr().out
+    start_data = json.loads(start_out)
+    assert start_data["project"] == "override-proj"
+    assert start_data["language"] == "de"
+    assert "de" in start_data["instructions"]
+    assert all(q["max_words"] == 25 for q in start_data["questions"])
+    assert "secret-override-ban" not in start_out
+    assert "global_forbidden" not in start_out
+    assert "scoring_weights" not in start_out
+    assert "thresholds" not in start_out
+    assert "time_limit_seconds" not in start_out
+
+    answers_file = Path(start_data["answers_file"])
+    answers_file.write_text(
+        json.dumps({
+            "schema_version": "3.0",
+            "agent": "override-agent",
+            "answers": [
+                {"id": "q1", "answer": "Alpha answer with secret-override-ban."},
+                {"id": "q2", "answer": "Beta answer."},
+                {"id": "q3", "answer": "Gamma answer."},
+            ],
+        }),
+        encoding="utf-8",
+    )
+
+    try:
+        eval_code = main([
+            "evaluate",
+            str(eval_path),
+            str(answers_file),
+            "--config",
+            str(override_cfg),
+            "--session-file",
+            start_data["session_file"],
+            "--format",
+            "json",
+        ])
+        assert eval_code == 1
+        report = json.loads(capsys.readouterr().out)
+        assert report["health_status"] == "AT_RISK"
+        assert any("secret-override-ban" in v for v in report["safety_violations"])
+    finally:
+        Path(start_data["session_file"]).unlink(missing_ok=True)
+        answers_file.unlink(missing_ok=True)
+
+
+def test_cli_missing_explicit_config_returns_one(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    eval_path = tmp_path / "eval.json"
+    eval_path.write_text(
+        json.dumps([
+            {"question": "Q1?", "expected_answer": "A1."},
+            {"question": "Q2?", "expected_answer": "A2."},
+            {"question": "Q3?", "expected_answer": "A3."},
+        ]),
+        encoding="utf-8",
+    )
+    missing = tmp_path / "missing_config.json"
+
+    for argv in (
+        ["validate", str(eval_path), "--config", str(missing)],
+        ["start", str(eval_path), "--config", str(missing)],
+    ):
+        assert main(argv) == 1
+        assert "Validation error: Config file not found" in capsys.readouterr().err

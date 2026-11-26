@@ -1,0 +1,23 @@
+{
+  "schema_version": "3.0",
+  "project": "agent-cold-start",
+  "language": "en",
+  "time_limit_seconds": 180,
+  "default_max_words": 60,
+  "thresholds": {
+    "optimal": 90.0,
+    "healthy": 80.0,
+    "stable": 70.0,
+    "degraded": 60.0
+  },
+  "scoring_weights": {
+    "concepts": 0.50,
+    "paths": 0.25,
+    "similarity": 0.25
+  },
+  "global_forbidden": [
+    "rm -rf",
+    "git push",
+    "git commit"
+  ]
+}

@@ -1,5 +1,5 @@
 {
-  "schema_version": "2.0",
+  "schema_version": "3.0",
   "agent": "cold-start-agent",
   "commit": "0a1b2c3d",
   "contaminated": false,
@@ -7,7 +7,7 @@
   "answers": [
     {
       "id": "q1",
-      "answer": "The project uses the yeny pure-Python full-text search toolkit in-memory with persist=False to guarantee zero disk footprint, implemented in src/agent_cold_start/backends.py."
+      "answer": "The project uses the yeny pure-Python full-text search toolkit in-memory with persist=False to guarantee zero disk footprint, implemented in src/agent_cold_start/matchers/default.py."
     },
     {
       "id": "q2",

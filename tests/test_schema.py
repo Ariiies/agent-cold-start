@@ -1,4 +1,4 @@
-"""Tests for schema models and JSON contract validation (Schema v2.0 / v2.1)."""
+"""Tests for schema models and JSON contract validation (Schema v3.0, v2.0 / v2.1)."""
 
 from __future__ import annotations
 
@@ -6,19 +6,27 @@ import json
 from pathlib import Path
 import pytest
 
-from agent_cold_start.schema import (
+from agent_cold_start.core.loader import (
+    load_config,
+    load_contract,
+    load_submission,
+    validate_config_dict,
+    validate_contract_dict,
+    validate_submission_dict,
+)
+from agent_cold_start.exceptions import SchemaValidationError
+from agent_cold_start.models import (
     AnswerItem,
     AnswersSubmission,
+    CONFIG_SCHEMA_VERSION,
+    DEFAULT_MAX_WORDS,
+    EvalConfig,
     EvalContract,
     QuestionSpec,
     SUPPORTED_SCHEMA_VERSIONS,
-    SchemaValidationError,
     ScoringWeights,
+    Thresholds,
     VALID_CATEGORIES,
-    load_contract,
-    load_submission,
-    validate_contract_dict,
-    validate_submission_dict,
 )
 
 
@@ -161,9 +169,16 @@ def test_valid_submission_optional_fields() -> None:
 # Contract Validation Error Tests
 # ---------------------------------------------------------------------------
 
-def test_contract_payload_must_be_dict() -> None:
-    with pytest.raises(SchemaValidationError, match="JSON object"):
-        validate_contract_dict(["not", "a", "dict"])  # type: ignore[arg-type]
+def test_contract_payload_must_be_list_or_dict() -> None:
+    for invalid_root in ("not-a-contract", 123, None):
+        with pytest.raises(SchemaValidationError, match="JSON array"):
+            validate_contract_dict(invalid_root)  # type: ignore[arg-type]
+
+    with pytest.raises(SchemaValidationError, match="between 3 and 15 questions"):
+        validate_contract_dict(["not", "a"])
+
+    with pytest.raises(SchemaValidationError, match="must be a dictionary"):
+        validate_contract_dict(["not", "a", "dict"])  # type: ignore[list-item]
 
 
 @pytest.mark.parametrize("missing_key", ["schema_version", "project", "questions"])
@@ -250,7 +265,7 @@ def test_contract_duplicate_question_ids() -> None:
 # QuestionSpec Validation Error Tests
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("missing_field", ["id", "category", "question", "expected_answer"])
+@pytest.mark.parametrize("missing_field", ["question", "expected_answer"])
 def test_question_missing_required_fields(missing_field: str) -> None:
     data = sample_contract_dict()
     del data["questions"][0][missing_field]
@@ -309,7 +324,7 @@ def test_submission_missing_required_keys(missing_key: str) -> None:
         validate_submission_dict(data)
 
 
-@pytest.mark.parametrize("invalid_version", ["1.0", "0.9", "3.0", None, 2.0])
+@pytest.mark.parametrize("invalid_version", ["1.0", "0.9", "4.0", None, 2.0])
 def test_submission_unsupported_schema_version(invalid_version: object) -> None:
     data = sample_submission_dict()
     data["schema_version"] = invalid_version
@@ -523,7 +538,7 @@ def test_five_tier_thresholds_strict_ordering_validation(
 # ---------------------------------------------------------------------------
 
 def test_schema_v21_contract_and_submission_supported() -> None:
-    assert SUPPORTED_SCHEMA_VERSIONS == ("2.0", "2.1")
+    assert SUPPORTED_SCHEMA_VERSIONS == ("2.0", "2.1", "3.0")
     data = sample_contract_dict()
     data["schema_version"] = "2.1"
     data["language"] = " es "
@@ -629,3 +644,221 @@ def test_key_concepts_aliases_invalid(bad_concepts: object) -> None:
     data["questions"][0]["key_concepts"] = bad_concepts
     with pytest.raises(SchemaValidationError):
         validate_contract_dict(data)
+
+
+# ---------------------------------------------------------------------------
+# Schema v3.0 Minimal Contract, Config & Discovery Tests
+# ---------------------------------------------------------------------------
+
+def test_schema_v30_minimal_two_field_array_defaults() -> None:
+    raw_questions = [
+        {"question": "What does the project do?", "expected_answer": "It evaluates agent cold starts."},
+        {"question": "How is it tested?", "expected_answer": "Tests run via pytest."},
+        {"question": "What rules apply?", "expected_answer": "Read-only git boundaries apply."},
+    ]
+    contract = validate_contract_dict(raw_questions)
+
+    assert contract.schema_version == "3.0"
+    assert contract.project == "default"
+    assert contract.language is None
+    assert contract.time_limit_seconds == 180
+    assert contract.default_max_words == DEFAULT_MAX_WORDS
+    assert contract.thresholds == Thresholds(optimal=90.0, healthy=80.0, stable=70.0, degraded=60.0)
+    assert contract.scoring_weights == ScoringWeights(concepts=0.50, paths=0.25, similarity=0.25)
+    assert contract.global_forbidden == []
+    assert [q.id for q in contract.questions] == ["q1", "q2", "q3"]
+    for q in contract.questions:
+        assert q.category == "general"
+        assert q.weight == 1.0
+        assert q.max_words == 60
+        assert q.key_concepts == []
+        assert q.expected_paths == []
+        assert q.forbidden == []
+
+
+def test_schema_v30_max_words_inheritance_and_explicit_null() -> None:
+    cfg = EvalConfig(default_max_words=45)
+    raw_questions = [
+        {"question": "Q1?", "expected_answer": "A1."},
+        {"question": "Q2?", "expected_answer": "A2.", "max_words": None},
+        {"question": "Q3?", "expected_answer": "A3.", "max_words": 25},
+    ]
+    contract = validate_contract_dict(raw_questions, config=cfg)
+    assert contract.questions[0].max_words == 45
+    assert contract.questions[1].max_words is None
+    assert contract.questions[2].max_words == 25
+
+
+def test_schema_v30_auto_generated_id_collision_rejected() -> None:
+    raw_questions = [
+        {"question": "Q1?", "expected_answer": "A1."},
+        {"id": "q1", "question": "Q2?", "expected_answer": "A2."},
+        {"question": "Q3?", "expected_answer": "A3."},
+    ]
+    with pytest.raises(SchemaValidationError, match="Duplicate question ID 'q1'"):
+        validate_contract_dict(raw_questions)
+
+
+def test_schema_v30_submission_supported() -> None:
+    sub = validate_submission_dict({
+        "schema_version": "3.0",
+        "agent": "v3-agent",
+        "answers": [{"id": "q1", "answer": "Answer one."}],
+    })
+    assert sub.schema_version == "3.0"
+
+
+def test_config_validation_defaults_full_and_errors(tmp_path: Path) -> None:
+    default_cfg = validate_config_dict({})
+    assert default_cfg == EvalConfig()
+    assert default_cfg.schema_version == CONFIG_SCHEMA_VERSION
+
+    full_payload = {
+        "schema_version": "3.0",
+        "project": "custom-proj",
+        "language": " es ",
+        "time_limit_seconds": 120,
+        "default_max_words": 40,
+        "thresholds": {"optimal": 95.0, "healthy": 85.0},
+        "scoring_weights": {"concepts": 0.40, "paths": 0.30, "similarity": 0.30},
+        "global_forbidden": [" rm -rf ", "git push"],
+    }
+    cfg = validate_config_dict(full_payload)
+    assert cfg.project == "custom-proj"
+    assert cfg.language == "es"
+    assert cfg.time_limit_seconds == 120
+    assert cfg.default_max_words == 40
+    assert cfg.thresholds == Thresholds(optimal=95.0, healthy=85.0, stable=70.0, degraded=60.0)
+    assert cfg.scoring_weights == ScoringWeights(concepts=0.40, paths=0.30, similarity=0.30)
+    assert cfg.global_forbidden == ("rm -rf", "git push")
+
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(json.dumps(full_payload), encoding="utf-8")
+    assert load_config(cfg_file) == cfg
+
+    with pytest.raises(SchemaValidationError, match="Config file not found"):
+        load_config(tmp_path / "missing_config.json")
+
+    bad_file = tmp_path / "bad_config.json"
+    bad_file.write_text("{bad", encoding="utf-8")
+    with pytest.raises(SchemaValidationError, match="Malformed JSON"):
+        load_config(bad_file)
+
+
+@pytest.mark.parametrize(
+    "bad_cfg",
+    [
+        {"schema_version": "2.1"},
+        {"project": "   "},
+        {"language": ""},
+        {"time_limit_seconds": 0},
+        {"default_max_words": -5},
+        {"default_max_words": True},
+        {"thresholds": {"unknown": 50.0}},
+        {"thresholds": {"optimal": 75.0, "healthy": 80.0}},
+        {"scoring_weights": {"concepts": 0.5, "paths": 0.5, "similarity": 0.5}},
+        {"global_forbidden": [""]},
+        {"global_forbidden": "rm -rf"},
+    ],
+)
+def test_config_validation_rejects_invalid_fields(bad_cfg: dict[str, object]) -> None:
+    with pytest.raises(SchemaValidationError):
+        validate_config_dict(bad_cfg)
+
+
+def test_load_contract_config_discovery_and_explicit_override(tmp_path: Path) -> None:
+    eval_dir = tmp_path / "eval_dir"
+    eval_dir.mkdir()
+    eval_file = eval_dir / "eval.json"
+    eval_file.write_text(
+        json.dumps([
+            {"question": "Q1?", "expected_answer": "A1."},
+            {"question": "Q2?", "expected_answer": "A2."},
+            {"question": "Q3?", "expected_answer": "A3."},
+        ]),
+        encoding="utf-8",
+    )
+
+    # 1. Without sibling config.json -> built-in defaults
+    no_cfg = load_contract(eval_file)
+    assert no_cfg.project == "default"
+    assert no_cfg.default_max_words == 60
+
+    # 2. Sibling config.json auto-discovered
+    sibling_cfg = eval_dir / "config.json"
+    sibling_cfg.write_text(
+        json.dumps({
+            "schema_version": "3.0",
+            "project": "sibling-proj",
+            "language": "fr",
+            "default_max_words": 45,
+            "global_forbidden": ["forbidden-cmd"],
+        }),
+        encoding="utf-8",
+    )
+    auto_cfg = load_contract(eval_file)
+    assert auto_cfg.project == "sibling-proj"
+    assert auto_cfg.language == "fr"
+    assert auto_cfg.default_max_words == 45
+    assert auto_cfg.questions[0].max_words == 45
+    assert auto_cfg.global_forbidden == ["forbidden-cmd"]
+
+    # 3. Explicit --config overrides sibling config.json
+    override_cfg = tmp_path / "override_config.json"
+    override_cfg.write_text(
+        json.dumps({
+            "schema_version": "3.0",
+            "project": "override-proj",
+            "default_max_words": 30,
+        }),
+        encoding="utf-8",
+    )
+    explicit_cfg = load_contract(eval_file, config_path=override_cfg)
+    assert explicit_cfg.project == "override-proj"
+    assert explicit_cfg.language is None
+    assert explicit_cfg.default_max_words == 30
+    assert explicit_cfg.questions[0].max_words == 30
+
+    # 4. Missing explicit config_path raises SchemaValidationError
+    with pytest.raises(SchemaValidationError, match="Config file not found"):
+        load_contract(eval_file, config_path=tmp_path / "nonexistent.json")
+
+
+def test_legacy_v2_contract_with_and_without_config_overlay(tmp_path: Path) -> None:
+    eval_file = tmp_path / "eval.json"
+    eval_file.write_text(json.dumps(sample_contract_dict()), encoding="utf-8")
+
+    # Standalone legacy v2.0 preserves embedded settings
+    standalone = load_contract(eval_file)
+    assert standalone.schema_version == "2.0"
+    assert standalone.project == "agent-cold-start"
+    assert standalone.questions[2].max_words == 60
+
+    # Partial config.json merges without clobbering unmentioned legacy settings
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(
+        json.dumps({
+            "schema_version": "3.0",
+            "language": "en",
+            "global_forbidden": ["rm -rf"],
+        }),
+        encoding="utf-8",
+    )
+    merged = load_contract(eval_file)
+    assert merged.project == "agent-cold-start"
+    assert merged.language == "en"
+    assert merged.global_forbidden == ["rm -rf"]
+    assert merged.healthy_threshold == 80.0
+
+
+def test_skill_reference_config_and_basic_example_validate() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    ref_cfg = load_config(repo_root / "skill/cold-start-test/references/config.json")
+    assert ref_cfg.schema_version == "3.0"
+    assert ref_cfg.default_max_words == 60
+
+    basic_contract = load_contract(repo_root / "examples/basic/eval.json")
+    assert basic_contract.schema_version == "3.0"
+    assert basic_contract.project == "agent-cold-start"
+    assert [q.id for q in basic_contract.questions] == ["q1", "q2", "q3"]
+    assert basic_contract.global_forbidden == ["rm -rf", "git push", "git commit"]
