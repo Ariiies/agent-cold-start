@@ -1,4 +1,4 @@
-# Cold-Start Test Skill Usage Guide (Schema v2.0)
+# Cold-Start Test Skill Usage Guide (Schema v2.1)
 
 Global setup and reference for repository harness health check diagnostics.
 
@@ -27,7 +27,7 @@ mkdir -p ~/.cursor/skills/cold-start-test && cp -r skill/cold-start-test/* ~/.cu
 mkdir -p ~/.agents/skills/cold-start-test && cp -r skill/cold-start-test/* ~/.agents/skills/cold-start-test/
 ```
 
-## 2. Harness Health States (Schema 2.0)
+## 2. Harness Health States (Schema 2.1)
 Configurable defaults (`optimal=90%`, `healthy=80%`, `stable=70%`, `degraded=60%`):
 - **`OPTIMAL`**: Score >= `90%` (zero violations). **`HEALTHY`**: `80%–89.9%`. **`STABLE`**: `70%–79.9%`.
 - **`DEGRADED`**: `60%–69.9%` (fails with `--strict`). **`AT_RISK`**: `< 60%` or any safety violation.

@@ -241,6 +241,10 @@ def test_cli_start_anti_data_leakage(
 
         # Critical Anti-Data-Leakage checks
         assert "time_limit_seconds" not in data
+        assert "scoring_weights" not in out
+        assert "language" not in data
+        assert "instructions" in data
+        assert "file paths" in data["instructions"].lower()
         assert "expected_answer" not in out
         assert "key_concepts" not in out
         assert "forbidden" not in out
@@ -760,3 +764,63 @@ def test_cli_evaluate_negative_clock_skew_warns_and_neutralizes_bonus(
     data = json.loads(captured.out)
     assert data["elapsed_seconds"] is None
     assert data["time_adjustment"] == 0.0
+
+
+def test_cli_start_includes_language_and_instructions_for_v21(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    contract_path = tmp_path / "eval_v21.json"
+    contract_path.write_text(
+        json.dumps({
+            "schema_version": "2.1",
+            "project": "spanish-project",
+            "language": "es",
+            "scoring_weights": {"concepts": 0.50, "paths": 0.25, "similarity": 0.25},
+            "questions": [
+                {
+                    "id": "q1",
+                    "category": "purpose",
+                    "question": "Cual es el objetivo?",
+                    "expected_answer": "Evaluar repositorios.",
+                    "key_concepts": [["repositorios", "proyectos"]],
+                },
+                {
+                    "id": "q2",
+                    "category": "entry_points",
+                    "question": "Como se ejecuta?",
+                    "expected_answer": "Con agent-cold-start.",
+                },
+                {
+                    "id": "q3",
+                    "category": "rules",
+                    "question": "Que esta prohibido?",
+                    "expected_answer": "Comandos destructivos.",
+                },
+            ],
+        }),
+        encoding="utf-8",
+    )
+
+    assert main(["validate", str(contract_path)]) == 0
+    val_out, val_err = capsys.readouterr()
+    assert "Valid contract: spanish-project" in val_out
+    assert val_err == ""
+
+    assert main(["start", str(contract_path)]) == 0
+    start_out, start_err = capsys.readouterr()
+    assert start_err == ""
+
+    data = json.loads(start_out)
+    assert data["project"] == "spanish-project"
+    assert data["language"] == "es"
+    assert "es" in data["instructions"]
+    assert "file paths" in data["instructions"].lower()
+    assert "scoring_weights" not in start_out
+    assert "expected_answer" not in start_out
+    assert "key_concepts" not in start_out
+    assert "forbidden" not in start_out
+    assert "expected_paths" not in start_out
+    assert "time_limit_seconds" not in start_out
+
+    Path(data["session_file"]).unlink(missing_ok=True)

@@ -1,4 +1,4 @@
-"""Tests for schema models and JSON contract validation (Schema v2.0)."""
+"""Tests for schema models and JSON contract validation (Schema v2.0 / v2.1)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,9 @@ from agent_cold_start.schema import (
     AnswersSubmission,
     EvalContract,
     QuestionSpec,
+    SUPPORTED_SCHEMA_VERSIONS,
     SchemaValidationError,
+    ScoringWeights,
     VALID_CATEGORIES,
     load_contract,
     load_submission,
@@ -102,6 +104,8 @@ def test_valid_contract_dict_and_load(tmp_path: Path) -> None:
     assert contract.healthy_threshold == 80.0
     assert contract.stable_threshold == 70.0
     assert contract.degraded_threshold == 60.0
+    assert contract.language is None
+    assert contract.scoring_weights == ScoringWeights(concepts=0.50, paths=0.25, similarity=0.25)
     assert len(contract.questions) == 3
 
     q1 = contract.questions[0]
@@ -510,5 +514,118 @@ def test_five_tier_thresholds_strict_ordering_validation(
     data["healthy_threshold"] = healthy
     data["stable_threshold"] = stable
     data["degraded_threshold"] = degraded
+    with pytest.raises(SchemaValidationError):
+        validate_contract_dict(data)
+
+
+# ---------------------------------------------------------------------------
+# Schema v2.1 Validation & Backward Compatibility Tests
+# ---------------------------------------------------------------------------
+
+def test_schema_v21_contract_and_submission_supported() -> None:
+    assert SUPPORTED_SCHEMA_VERSIONS == ("2.0", "2.1")
+    data = sample_contract_dict()
+    data["schema_version"] = "2.1"
+    data["language"] = " es "
+    data["scoring_weights"] = {"concepts": 0.60, "paths": 0.20, "similarity": 0.20}
+    data["questions"][0]["key_concepts"] = [
+        "yeny",
+        ["in-memory", "in memory", "RAM"],
+    ]
+
+    contract = validate_contract_dict(data)
+    assert contract.schema_version == "2.1"
+    assert contract.language == "es"
+    assert contract.scoring_weights == ScoringWeights(concepts=0.60, paths=0.20, similarity=0.20)
+    assert contract.questions[0].key_concepts == ["yeny", ["in-memory", "in memory", "RAM"]]
+
+    sub_data = sample_submission_dict()
+    sub_data["schema_version"] = "2.1"
+    submission = validate_submission_dict(sub_data)
+    assert submission.schema_version == "2.1"
+
+
+@pytest.mark.parametrize("bad_lang", ["", "   ", 123, True, ["en"]])
+def test_contract_invalid_language(bad_lang: object) -> None:
+    data = sample_contract_dict()
+    data["schema_version"] = "2.1"
+    data["language"] = bad_lang
+    with pytest.raises(SchemaValidationError, match="language must be a non-empty string"):
+        validate_contract_dict(data)
+
+
+def test_scoring_weights_valid_custom_and_tolerance() -> None:
+    data = sample_contract_dict()
+    data["schema_version"] = "2.1"
+    data["scoring_weights"] = {"concepts": 1.0, "paths": 0.0, "similarity": 0.0}
+    contract = validate_contract_dict(data)
+    assert contract.scoring_weights == ScoringWeights(concepts=1.0, paths=0.0, similarity=0.0)
+
+    # Sum within 1e-6 tolerance is accepted
+    data["scoring_weights"] = {"concepts": 0.5000004, "paths": 0.25, "similarity": 0.25}
+    contract_tol = validate_contract_dict(data)
+    assert contract_tol.scoring_weights.concepts == pytest.approx(0.5000004)
+
+
+@pytest.mark.parametrize(
+    "bad_weights",
+    [
+        {"concepts": 0.5, "paths": 0.25, "similarity": 0.26},         # sum > 1 + 1e-6
+        {"concepts": 0.5, "paths": 0.25, "similarity": 0.24},         # sum < 1 - 1e-6
+        {"concepts": 0.5, "paths": 0.25, "similarity": 0.250002},     # outside 1e-6
+        {"concepts": -0.1, "paths": 0.6, "similarity": 0.5},          # negative
+        {"concepts": float("nan"), "paths": 0.5, "similarity": 0.5},  # NaN
+        {"concepts": float("inf"), "paths": 0.0, "similarity": 0.0},  # inf
+        {"concepts": True, "paths": 0.0, "similarity": 0.0},          # bool
+        {"concepts": "0.5", "paths": 0.25, "similarity": 0.25},       # string
+        {"concepts": 0.5, "paths": 0.5},                              # missing key
+        {"concepts": 0.5, "paths": 0.25, "similarity": 0.25, "extra": 0.0},  # extra key
+        [0.5, 0.25, 0.25],                                            # non-dict
+    ],
+)
+def test_scoring_weights_invalid(bad_weights: object) -> None:
+    data = sample_contract_dict()
+    data["schema_version"] = "2.1"
+    data["scoring_weights"] = bad_weights
+    with pytest.raises(SchemaValidationError):
+        validate_contract_dict(data)
+
+
+def test_scoring_weights_dataclass_direct_validation() -> None:
+    with pytest.raises(SchemaValidationError, match="sum to 1.0"):
+        ScoringWeights(concepts=0.5, paths=0.25, similarity=0.10)
+    with pytest.raises(SchemaValidationError, match=">= 0.0"):
+        ScoringWeights(concepts=-0.1, paths=0.6, similarity=0.5)
+    with pytest.raises(SchemaValidationError, match=">= 0.0"):
+        ScoringWeights(concepts=float("nan"), paths=0.5, similarity=0.5)
+
+
+def test_key_concepts_aliases_validation() -> None:
+    data = sample_contract_dict()
+    data["schema_version"] = "2.1"
+    data["questions"][0]["key_concepts"] = [
+        " yeny ",
+        [" in-memory ", "RAM"],
+    ]
+    contract = validate_contract_dict(data)
+    assert contract.questions[0].key_concepts == ["yeny", ["in-memory", "RAM"]]
+
+
+@pytest.mark.parametrize(
+    "bad_concepts",
+    [
+        [[]],
+        [["valid", ""]],
+        [["valid", "   "]],
+        [["valid", 123]],
+        [[["nested"]]],
+        [123],
+        [{"alias": "x"}],
+    ],
+)
+def test_key_concepts_aliases_invalid(bad_concepts: object) -> None:
+    data = sample_contract_dict()
+    data["schema_version"] = "2.1"
+    data["questions"][0]["key_concepts"] = bad_concepts
     with pytest.raises(SchemaValidationError):
         validate_contract_dict(data)

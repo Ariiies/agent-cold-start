@@ -42,6 +42,8 @@ def test_end_to_end_cli_lifecycle(tmp_path: Path, capsys: pytest.CaptureFixture[
 
     sanitized = json.loads(start_out)
     assert sanitized["project"] == "agent-cold-start"
+    assert sanitized["language"] == "en"
+    assert "instructions" in sanitized
     assert len(sanitized["questions"]) == 3
     session_file = sanitized["session_file"]
     assert Path(session_file).is_file()
@@ -59,6 +61,7 @@ def test_end_to_end_cli_lifecycle(tmp_path: Path, capsys: pytest.CaptureFixture[
 
     # Verify Anti-Data-Leakage constraints:
     assert "time_limit_seconds" not in sanitized
+    assert "scoring_weights" not in start_out
     assert "expected_answer" not in start_out
     assert "key_concepts" not in start_out
     assert "forbidden" not in start_out
@@ -82,7 +85,7 @@ def test_end_to_end_cli_lifecycle(tmp_path: Path, capsys: pytest.CaptureFixture[
     eval_out, eval_err = capsys.readouterr()
     assert eval_err == ""
     assert "HARNESS HEALTH CHECK DIAGNOSTIC" in eval_out
-    assert "Harness Health:   HEALTHY" in eval_out
+    assert "Harness Health:   OPTIMAL" in eval_out
     assert "Thresholds:       OPTIMAL >= 90% | HEALTHY >= 80% | STABLE >= 70% | DEGRADED >= 60% | AT_RISK < 60%" in eval_out
     assert "Final Score:" in eval_out
     assert "Understanding:" in eval_out
@@ -135,7 +138,7 @@ def test_end_to_end_session_file_timing_without_elapsed_in_answers(
     ])
     assert eval_code == 0
     report = json.loads(capsys.readouterr().out)
-    assert report["health_status"] == "HEALTHY"
+    assert report["health_status"] == "OPTIMAL"
     assert report["elapsed_seconds"] is not None
     assert report["elapsed_seconds"] >= 0.0
     assert report["time_adjustment"] == 3.0

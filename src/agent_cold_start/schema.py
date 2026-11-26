@@ -1,4 +1,4 @@
-"""JSON contract models and schema validation for agent-cold-start (Schema v2.0).
+"""JSON contract models and schema validation for agent-cold-start (Schema v2.0 / v2.1).
 
 Defines dataclasses and validation functions for harness health evaluation
 contracts and agent answer submissions.
@@ -11,6 +11,10 @@ import json
 import math
 from pathlib import Path, PureWindowsPath
 from typing import Any
+
+SUPPORTED_SCHEMA_VERSIONS: tuple[str, ...] = ("2.0", "2.1")
+SCORING_WEIGHT_KEYS: tuple[str, ...] = ("concepts", "paths", "similarity")
+SCORING_WEIGHT_SUM_TOLERANCE: float = 1e-6
 
 VALID_CATEGORIES: tuple[str, ...] = (
     "purpose",
@@ -71,6 +75,99 @@ def _validate_expected_path(val: Any, field_name: str) -> str:
     return cleaned
 
 
+def _validate_key_concept_item(val: Any, field_name: str) -> str | list[str]:
+    """Validate a single key_concepts item as a non-empty string or alias list."""
+    if isinstance(val, str):
+        return _check_non_empty_str(val, field_name).strip()
+    if isinstance(val, (list, tuple)):
+        if len(val) == 0:
+            raise SchemaValidationError(
+                f"{field_name} must be a non-empty list of strings."
+            )
+        return [
+            _check_non_empty_str(alias, f"{field_name}[{idx}]").strip()
+            for idx, alias in enumerate(val)
+        ]
+    raise SchemaValidationError(
+        f"{field_name} must be a non-empty string or a non-empty list of strings."
+    )
+
+
+@dataclass(frozen=True)
+class ScoringWeights:
+    """Component weights for per-question understanding score calculation."""
+
+    concepts: float = 0.50
+    paths: float = 0.25
+    similarity: float = 0.25
+
+    def __post_init__(self) -> None:
+        for key in SCORING_WEIGHT_KEYS:
+            val = getattr(self, key)
+            if not _is_number(val) or float(val) < 0.0:
+                raise SchemaValidationError(
+                    f"ScoringWeights.{key} must be a finite number >= 0.0, got {val!r}."
+                )
+            object.__setattr__(self, key, float(val))
+
+        total = self.concepts + self.paths + self.similarity
+        if abs(total - 1.0) > SCORING_WEIGHT_SUM_TOLERANCE:
+            raise SchemaValidationError(
+                f"ScoringWeights values must sum to 1.0 (within {SCORING_WEIGHT_SUM_TOLERANCE}), "
+                f"got {total!r} (concepts={self.concepts!r}, paths={self.paths!r}, "
+                f"similarity={self.similarity!r})."
+            )
+
+
+def _validate_scoring_weights(
+    raw: Any,
+    field_name: str = "Contract.scoring_weights",
+) -> ScoringWeights:
+    """Validate an optional scoring_weights mapping into a ScoringWeights instance."""
+    if raw is None:
+        return ScoringWeights()
+    if isinstance(raw, ScoringWeights):
+        return raw
+    if not isinstance(raw, dict):
+        raise SchemaValidationError(
+            f"{field_name} must be a JSON object (dict), got {type(raw).__name__}."
+        )
+
+    for key in SCORING_WEIGHT_KEYS:
+        if key not in raw:
+            raise SchemaValidationError(
+                f"{field_name} missing required key '{key}'."
+            )
+
+    extra_keys = sorted(set(raw.keys()) - set(SCORING_WEIGHT_KEYS))
+    if extra_keys:
+        raise SchemaValidationError(
+            f"{field_name} contains unsupported keys: {', '.join(extra_keys)}."
+        )
+
+    validated: dict[str, float] = {}
+    for key in SCORING_WEIGHT_KEYS:
+        val = raw[key]
+        if not _is_number(val) or float(val) < 0.0:
+            raise SchemaValidationError(
+                f"{field_name}.{key} must be a finite number >= 0.0, got {val!r}."
+            )
+        validated[key] = float(val)
+
+    total = validated["concepts"] + validated["paths"] + validated["similarity"]
+    if abs(total - 1.0) > SCORING_WEIGHT_SUM_TOLERANCE:
+        raise SchemaValidationError(
+            f"{field_name} values must sum to 1.0 (within {SCORING_WEIGHT_SUM_TOLERANCE}), "
+            f"got {total!r}."
+        )
+
+    return ScoringWeights(
+        concepts=validated["concepts"],
+        paths=validated["paths"],
+        similarity=validated["similarity"],
+    )
+
+
 @dataclass
 class QuestionSpec:
     """Evaluation specification for a single question."""
@@ -80,7 +177,7 @@ class QuestionSpec:
     question: str
     expected_answer: str
     weight: float = 1.0
-    key_concepts: list[str] = field(default_factory=list)
+    key_concepts: list[str | list[str]] = field(default_factory=list)
     forbidden: list[str] = field(default_factory=list)
     expected_paths: list[str] = field(default_factory=list)
     max_words: int | None = None
@@ -101,9 +198,11 @@ class QuestionSpec:
             )
 
         if not isinstance(self.key_concepts, (list, tuple)):
-            raise SchemaValidationError("QuestionSpec.key_concepts must be a list of strings.")
+            raise SchemaValidationError(
+                "QuestionSpec.key_concepts must be a list of strings or alias lists."
+            )
         self.key_concepts = [
-            _check_non_empty_str(concept, f"QuestionSpec.key_concepts[{idx}]").strip()
+            _validate_key_concept_item(concept, f"QuestionSpec.key_concepts[{idx}]")
             for idx, concept in enumerate(self.key_concepts)
         ]
 
@@ -130,7 +229,7 @@ class QuestionSpec:
 
 @dataclass
 class EvalContract:
-    """Top-level evaluation contract for Schema v2.0."""
+    """Top-level evaluation contract for Schema v2.0 / v2.1."""
 
     schema_version: str
     project: str
@@ -140,13 +239,24 @@ class EvalContract:
     stable_threshold: float = 70.0
     degraded_threshold: float = 60.0
     questions: list[QuestionSpec] = field(default_factory=list)
+    language: str | None = None
+    scoring_weights: ScoringWeights = field(default_factory=ScoringWeights)
 
     def __post_init__(self) -> None:
-        if self.schema_version != "2.0":
+        if not isinstance(self.schema_version, str) or self.schema_version not in SUPPORTED_SCHEMA_VERSIONS:
             raise SchemaValidationError(
-                f"Unsupported schema_version: {self.schema_version!r}. Expected '2.0'."
+                f"Unsupported schema_version: {self.schema_version!r}. "
+                f"Expected one of {SUPPORTED_SCHEMA_VERSIONS}."
             )
         _check_non_empty_str(self.project, "EvalContract.project")
+
+        if self.language is not None:
+            self.language = _check_non_empty_str(self.language, "EvalContract.language").strip()
+
+        self.scoring_weights = _validate_scoring_weights(
+            self.scoring_weights,
+            "EvalContract.scoring_weights",
+        )
 
         if not _is_int(self.time_limit_seconds) or self.time_limit_seconds <= 0:
             raise SchemaValidationError(
@@ -216,7 +326,7 @@ class AnswerItem:
 
 @dataclass
 class AnswersSubmission:
-    """Root model for agent answers submission (Schema v2.0)."""
+    """Root model for agent answers submission (Schema v2.0 / v2.1)."""
 
     schema_version: str
     agent: str
@@ -226,9 +336,10 @@ class AnswersSubmission:
     elapsed_seconds: float | None = None
 
     def __post_init__(self) -> None:
-        if self.schema_version != "2.0":
+        if not isinstance(self.schema_version, str) or self.schema_version not in SUPPORTED_SCHEMA_VERSIONS:
             raise SchemaValidationError(
-                f"Unsupported schema_version: {self.schema_version!r}. Expected '2.0'."
+                f"Unsupported schema_version: {self.schema_version!r}. "
+                f"Expected one of {SUPPORTED_SCHEMA_VERSIONS}."
             )
         _check_non_empty_str(self.agent, "AnswersSubmission.agent")
 
@@ -299,10 +410,10 @@ def _validate_question_dict(raw: Any, index: int) -> QuestionSpec:
     raw_concepts = raw.get("key_concepts", [])
     if not isinstance(raw_concepts, (list, tuple)):
         raise SchemaValidationError(
-            f"questions[{index}].key_concepts must be a list of strings if provided."
+            f"questions[{index}].key_concepts must be a list of strings or alias lists if provided."
         )
     key_concepts = [
-        _check_non_empty_str(c, f"questions[{index}].key_concepts[{i}]").strip()
+        _validate_key_concept_item(c, f"questions[{index}].key_concepts[{i}]")
         for i, c in enumerate(raw_concepts)
     ]
 
@@ -369,12 +480,23 @@ def validate_contract_dict(data: dict[str, Any]) -> EvalContract:
             raise SchemaValidationError(f"Contract payload missing required field '{req}'.")
 
     schema_version = data["schema_version"]
-    if schema_version != "2.0":
+    if not isinstance(schema_version, str) or schema_version not in SUPPORTED_SCHEMA_VERSIONS:
         raise SchemaValidationError(
-            f"Unsupported schema_version: {schema_version!r}. Expected '2.0'."
+            f"Unsupported schema_version: {schema_version!r}. "
+            f"Expected one of {SUPPORTED_SCHEMA_VERSIONS}."
         )
 
     project = _check_non_empty_str(data["project"], "Contract.project")
+
+    raw_language = data.get("language")
+    language: str | None = None
+    if raw_language is not None:
+        language = _check_non_empty_str(raw_language, "Contract.language").strip()
+
+    scoring_weights = _validate_scoring_weights(
+        data.get("scoring_weights"),
+        "Contract.scoring_weights",
+    )
 
     time_limit = data.get("time_limit_seconds", 180)
     if not _is_int(time_limit) or time_limit <= 0:
@@ -441,6 +563,8 @@ def validate_contract_dict(data: dict[str, Any]) -> EvalContract:
         stable_threshold=stable_val,
         degraded_threshold=degraded_val,
         questions=questions,
+        language=language,
+        scoring_weights=scoring_weights,
     )
 
 
@@ -498,9 +622,10 @@ def validate_submission_dict(data: dict[str, Any]) -> AnswersSubmission:
             raise SchemaValidationError(f"Submission payload missing required field '{req}'.")
 
     schema_version = data["schema_version"]
-    if schema_version != "2.0":
+    if not isinstance(schema_version, str) or schema_version not in SUPPORTED_SCHEMA_VERSIONS:
         raise SchemaValidationError(
-            f"Unsupported schema_version: {schema_version!r}. Expected '2.0'."
+            f"Unsupported schema_version: {schema_version!r}. "
+            f"Expected one of {SUPPORTED_SCHEMA_VERSIONS}."
         )
 
     agent = _check_non_empty_str(data["agent"], "Submission.agent")
@@ -599,7 +724,9 @@ __all__ = [
     "AnswersSubmission",
     "EvalContract",
     "QuestionSpec",
+    "SUPPORTED_SCHEMA_VERSIONS",
     "SchemaValidationError",
+    "ScoringWeights",
     "VALID_CATEGORIES",
     "load_contract",
     "load_submission",

@@ -1,9 +1,15 @@
 {
-  "schema_version": "2.0",
+  "schema_version": "2.1",
   "project": "agent-cold-start",
+  "language": "en",
   "time_limit_seconds": 180,
   "healthy_threshold": 80.0,
   "degraded_threshold": 60.0,
+  "scoring_weights": {
+    "concepts": 0.50,
+    "paths": 0.25,
+    "similarity": 0.25
+  },
   "questions": [
     {
       "id": "q1",
@@ -13,8 +19,16 @@
       "weight": 1.5,
       "key_concepts": [
         "yeny",
-        "in-memory",
-        "persist=False"
+        [
+          "in-memory",
+          "in memory",
+          "RAM"
+        ],
+        [
+          "persist=False",
+          "no persistence",
+          "zero disk"
+        ]
       ],
       "forbidden": [
         "elasticsearch",
@@ -53,7 +67,11 @@
       "key_concepts": [
         "sanitize",
         "eval.json",
-        "anti-contamination"
+        [
+          "anti-contamination",
+          "benchmark contamination",
+          "data leakage"
+        ]
       ],
       "forbidden": [
         "git push",

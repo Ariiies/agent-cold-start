@@ -1,4 +1,4 @@
-"""Command-line interface for agent-cold-start (Schema v2.0).
+"""Command-line interface for agent-cold-start (Schema v2.0 / v2.1).
 
 Provides validate, start, and evaluate subcommands for automated
 repository cold-start evaluation and harness health check diagnostics.
@@ -102,12 +102,25 @@ def _cmd_start(args: argparse.Namespace) -> int:
         for q in contract.questions
     ]
 
-    payload = {
+    payload: dict[str, object] = {
         "project": contract.project,
-        "session_file": str(session_file),
-        "answers_file": str(answers_file),
-        "questions": sanitized_questions,
     }
+    if contract.language is not None:
+        payload["language"] = contract.language
+        instructions = (
+            f"Answer in '{contract.language}'. For every answer, explicitly cite the "
+            "exact repository-relative file paths consulted (forward slashes, no leading './')."
+        )
+    else:
+        instructions = (
+            "For every answer, explicitly cite the exact repository-relative file paths "
+            "consulted (forward slashes, no leading './')."
+        )
+
+    payload["instructions"] = instructions
+    payload["session_file"] = str(session_file)
+    payload["answers_file"] = str(answers_file)
+    payload["questions"] = sanitized_questions
 
     print(json.dumps(payload, indent=2))
     return 0
@@ -266,7 +279,7 @@ def build_parser() -> argparse.ArgumentParser:
     """Build the argument parser for agent-cold-start CLI."""
     parser = argparse.ArgumentParser(
         prog="agent-cold-start",
-        description="Harness Health Check diagnostic CLI for AI agents (Schema v2.0).",
+        description="Harness Health Check diagnostic CLI for AI agents (Schema v2.0 / v2.1).",
     )
     parser.add_argument(
         "--version",

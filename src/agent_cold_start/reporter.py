@@ -1,4 +1,4 @@
-"""Report formatting functions for evaluation results (Schema v2.0).
+"""Report formatting functions for evaluation results (Schema v2.0 / v2.1).
 
 Supports terminal scannable Harness Health Diagnostic reports and
 machine-readable JSON output.

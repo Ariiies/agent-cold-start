@@ -1,4 +1,4 @@
-"""Tests for similarity backends and evaluation engine (Schema v2.0)."""
+"""Tests for similarity backends and evaluation engine (Schema v2.0 / v2.1)."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from agent_cold_start.schema import (
     AnswersSubmission,
     EvalContract,
     QuestionSpec,
+    ScoringWeights,
 )
 
 
@@ -155,7 +156,7 @@ class DeterministicScoreBackend:
 
 
 def test_dynamic_scoring_all_three_present(tmp_path: Path) -> None:
-    """All 3 present: 0.50 * similarity + 0.30 * concepts + 0.20 * paths."""
+    """All 3 present (default weights): 0.50 * concepts + 0.25 * paths + 0.25 * similarity."""
     (tmp_path / "src").mkdir(parents=True)
     (tmp_path / "src/core.py").write_text("# core", encoding="utf-8")
 
@@ -188,17 +189,17 @@ def test_dynamic_scoring_all_three_present(tmp_path: Path) -> None:
     report = evaluate(contract, submission, repo_root=tmp_path, backend=DeterministicScoreBackend())
     q1_res = report.question_results[0]
     # sim = 100.0, concepts = 50.0 (1 of 2 matched), paths = 100.0 (1 of 1 valid)
-    # expected score = 0.50 * 100 + 0.30 * 50 + 0.20 * 100 = 50 + 15 + 20 = 85.0
+    # expected score = 0.50 * 50 + 0.25 * 100 + 0.25 * 100 = 25 + 25 + 25 = 75.0
     assert q1_res.similarity_score == 100.0
     assert q1_res.concept_score == 50.0
     assert q1_res.path_score == 100.0
-    assert q1_res.score == 85.0
+    assert q1_res.score == 75.0
     assert q1_res.missing_concepts == ("modular",)
     assert q1_res.missing_paths == ()
 
 
 def test_dynamic_scoring_similarity_and_concepts_only() -> None:
-    """Similarity + concepts only: 0.65 * similarity + 0.35 * concepts."""
+    """Similarity + concepts only: proportional redistribution (2/3 concepts + 1/3 similarity)."""
     contract = EvalContract(
         schema_version="2.0",
         project="test-norm",
@@ -233,7 +234,7 @@ def test_dynamic_scoring_similarity_and_concepts_only() -> None:
 
 
 def test_dynamic_scoring_similarity_and_paths_only(tmp_path: Path) -> None:
-    """Similarity + paths only: 0.70 * similarity + 0.30 * paths."""
+    """Similarity + paths only: proportional redistribution (0.50 * similarity + 0.50 * paths)."""
     (tmp_path / "doc.md").write_text("# doc", encoding="utf-8")
 
     contract = EvalContract(
@@ -264,8 +265,8 @@ def test_dynamic_scoring_similarity_and_paths_only(tmp_path: Path) -> None:
 
     report = evaluate(contract, submission, repo_root=tmp_path, backend=DeterministicScoreBackend())
     q1_res = report.question_results[0]
-    # sim = 100.0, paths = 0.0 -> 0.70 * 100 + 0.30 * 0 = 70.0
-    assert q1_res.score == 70.0
+    # sim = 100.0, paths = 0.0 -> 0.50 * 100 + 0.50 * 0 = 50.0
+    assert q1_res.score == 50.0
     assert q1_res.concept_score is None
     assert q1_res.path_score == 0.0
     assert q1_res.missing_paths == ("doc.md",)
@@ -622,14 +623,19 @@ def test_word_count_warning_emitted_without_hard_failure(standard_contract: Eval
 
 
 def test_time_modifier_bonus_and_overtime(standard_contract: EvalContract) -> None:
-    # 1. On time -> +3.0 bonus
+    # 1. On time with understanding >= stable_threshold -> +3.0 bonus
     ans_ontime = AnswersSubmission(
         schema_version="2.0",
         agent="fast-agent",
         elapsed_seconds=100.0,
-        answers=[AnswerItem(id=f"q{i}", answer="ans") for i in range(1, 4)],
+        answers=[
+            AnswerItem(id="q1", answer="yeny in-memory"),
+            AnswerItem(id="q2", answer="validate start evaluate"),
+            AnswerItem(id="q3", answer="read-only"),
+        ],
     )
     rep_ontime = evaluate(standard_contract, ans_ontime, backend=DeterministicScoreBackend())
+    assert rep_ontime.understanding_score >= standard_contract.stable_threshold
     assert rep_ontime.time_passed is True
     assert rep_ontime.time_adjustment == 3.0
 
@@ -951,3 +957,234 @@ def test_format_text_report_diagnostic_sections() -> None:
     assert "[q1] c.py (NOT FOUND ON DISK)" in text
     assert "UNKNOWN ANSWER IDS (IGNORED):" in text
     assert "'Q1' did not match any contract question ID" in text
+
+
+# ---------------------------------------------------------------------------
+# Schema v2.1 Scoring Engine Tests
+# ---------------------------------------------------------------------------
+
+def test_key_concepts_alias_matching_and_canonical_gap_reporting() -> None:
+    contract = EvalContract(
+        schema_version="2.1",
+        project="alias-test",
+        questions=[
+            QuestionSpec(
+                id="q1",
+                category="architecture",
+                question="Describe search backend?",
+                expected_answer="In-memory yeny search backend with no persistence.",
+                key_concepts=[
+                    "yeny",
+                    ["in-memory", "in memory", "RAM"],
+                    ["persist=False", "no persistence", "zero disk"],
+                ],
+            ),
+            QuestionSpec(id="q2", category="purpose", question="Q2", expected_answer="A2"),
+            QuestionSpec(id="q3", category="rules", question="Q3", expected_answer="A3"),
+        ],
+    )
+
+    # Match via non-canonical aliases ("RAM" and "Zero Disk") case-insensitively
+    matched_sub = AnswersSubmission(
+        schema_version="2.1",
+        agent="alias-agent",
+        answers=[
+            AnswerItem(id="q1", answer="It uses yeny in RAM with Zero Disk footprint."),
+            AnswerItem(id="q2", answer="A2"),
+            AnswerItem(id="q3", answer="A3"),
+        ],
+    )
+    matched_report = evaluate(contract, matched_sub, backend=DeterministicScoreBackend())
+    assert matched_report.question_results[0].concept_score == 100.0
+    assert matched_report.question_results[0].missing_concepts == ()
+
+    # Missing alias groups must report the first alias as canonical label
+    missing_sub = AnswersSubmission(
+        schema_version="2.1",
+        agent="partial-agent",
+        answers=[
+            AnswerItem(id="q1", answer="It uses yeny."),
+            AnswerItem(id="q2", answer="A2"),
+            AnswerItem(id="q3", answer="A3"),
+        ],
+    )
+    missing_report = evaluate(contract, missing_sub, backend=DeterministicScoreBackend())
+    q1_res = missing_report.question_results[0]
+    assert q1_res.concept_score == pytest.approx(33.33)
+    assert q1_res.missing_concepts == ("in-memory", "persist=False")
+    text = format_text_report(missing_report)
+    assert "[q1] Missing concepts: 'in-memory', 'persist=False'" in text
+
+
+def test_custom_scoring_weights_and_dynamic_redistribution(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir(parents=True)
+    (tmp_path / "src/app.py").write_text("# app", encoding="utf-8")
+
+    # 1. Default weights with empty expected_paths -> 2/3 concepts + 1/3 similarity
+    default_contract = EvalContract(
+        schema_version="2.1",
+        project="redist-default",
+        questions=[
+            QuestionSpec(
+                id="q1",
+                category="purpose",
+                question="Q1?",
+                expected_answer="Alpha and beta.",
+                key_concepts=["alpha", "beta"],  # match 1 of 2 -> 50%
+                expected_paths=[],
+            ),
+            QuestionSpec(id="q2", category="rules", question="Q2?", expected_answer="A2"),
+            QuestionSpec(id="q3", category="testing", question="Q3?", expected_answer="A3"),
+        ],
+    )
+    sub = AnswersSubmission(
+        schema_version="2.1",
+        agent="redist-agent",
+        answers=[
+            AnswerItem(id="q1", answer="Alpha only."),
+            AnswerItem(id="q2", answer="A2"),
+            AnswerItem(id="q3", answer="A3"),
+        ],
+    )
+    default_report = evaluate(default_contract, sub, backend=DeterministicScoreBackend())
+    # (0.50/0.75)*50 + (0.25/0.75)*100 = 33.333... + 33.333... = 66.67
+    assert default_report.question_results[0].score == 66.67
+
+    # 2. Custom scoring_weights (0.60 / 0.20 / 0.20) with all three active and with empty expected_paths
+    custom_contract = EvalContract(
+        schema_version="2.1",
+        project="redist-custom",
+        scoring_weights=ScoringWeights(concepts=0.60, paths=0.20, similarity=0.20),
+        questions=[
+            QuestionSpec(
+                id="q1",
+                category="navigation",
+                question="Q1?",
+                expected_answer="Alpha and beta in src/app.py.",
+                key_concepts=["alpha", "beta"],  # 50%
+                expected_paths=["src/app.py"],   # 100%
+            ),
+            QuestionSpec(
+                id="q2",
+                category="purpose",
+                question="Q2?",
+                expected_answer="Alpha and beta.",
+                key_concepts=["alpha", "beta"],  # 50%
+                expected_paths=[],               # redistributed -> 0.75 concepts + 0.25 sim
+            ),
+            QuestionSpec(id="q3", category="testing", question="Q3?", expected_answer="A3"),
+        ],
+    )
+    custom_sub = AnswersSubmission(
+        schema_version="2.1",
+        agent="custom-agent",
+        answers=[
+            AnswerItem(id="q1", answer="Alpha in src/app.py."),
+            AnswerItem(id="q2", answer="Alpha only."),
+            AnswerItem(id="q3", answer="A3"),
+        ],
+    )
+    custom_report = evaluate(
+        custom_contract,
+        custom_sub,
+        repo_root=tmp_path,
+        backend=DeterministicScoreBackend(),
+    )
+    # q1: 0.60*50 + 0.20*100 + 0.20*100 = 30 + 20 + 20 = 70.0
+    assert custom_report.question_results[0].score == 70.0
+    # q2: (0.60/0.80)*50 + (0.20/0.80)*100 = 37.5 + 25.0 = 62.5
+    assert custom_report.question_results[1].score == 62.5
+
+    # 3. Zero similarity weight with empty concepts and empty paths falls back safely
+    zero_sim_contract = EvalContract(
+        schema_version="2.1",
+        project="zero-sim",
+        scoring_weights=ScoringWeights(concepts=0.50, paths=0.50, similarity=0.0),
+        questions=[
+            QuestionSpec(id="q1", category="purpose", question="Q1?", expected_answer="A1"),
+            QuestionSpec(id="q2", category="rules", question="Q2?", expected_answer="A2"),
+            QuestionSpec(id="q3", category="testing", question="Q3?", expected_answer="A3"),
+        ],
+    )
+    zero_sim_sub = AnswersSubmission(
+        schema_version="2.1",
+        agent="zero-sim-agent",
+        answers=[
+            AnswerItem(id="q1", answer="A1"),
+            AnswerItem(id="q2", answer="A2"),
+            AnswerItem(id="q3", answer="A3"),
+        ],
+    )
+    zero_sim_report = evaluate(zero_sim_contract, zero_sim_sub, backend=DeterministicScoreBackend())
+    assert zero_sim_report.question_results[0].score == 100.0
+
+
+def test_time_bonus_gated_by_stable_threshold() -> None:
+    class FixedScoreBackend:
+        def __init__(self, fixed: float) -> None:
+            self.fixed = fixed
+
+        def index(self, documents: dict[str, str]) -> None:
+            self.doc_ids = list(documents.keys())
+
+        def search(self, query: str, top_k: int = 10) -> list[tuple[str, float]]:
+            return [(d, self.fixed) for d in self.doc_ids[:top_k]]
+
+    contract = EvalContract(
+        schema_version="2.1",
+        project="time-gate",
+        time_limit_seconds=180,
+        stable_threshold=70.0,
+        questions=[
+            QuestionSpec(id="q1", category="purpose", question="Q1?", expected_answer="A1"),
+            QuestionSpec(id="q2", category="rules", question="Q2?", expected_answer="A2"),
+            QuestionSpec(id="q3", category="testing", question="Q3?", expected_answer="A3"),
+        ],
+    )
+    answers = [
+        AnswerItem(id="q1", answer="A1"),
+        AnswerItem(id="q2", answer="A2"),
+        AnswerItem(id="q3", answer="A3"),
+    ]
+
+    # 1. Below stable_threshold (< 70.0) on time -> no positive bonus
+    sub_ontime = AnswersSubmission(
+        schema_version="2.1",
+        agent="fast-low-score",
+        elapsed_seconds=30.0,
+        answers=answers,
+    )
+    low_report = evaluate(contract, sub_ontime, backend=FixedScoreBackend(0.65))
+    assert low_report.understanding_score == 65.0
+    assert low_report.time_adjustment == 0.0
+    assert low_report.final_score == 65.0
+
+    # 2. Exactly at stable_threshold (70.0) on time -> +3.0 bonus
+    boundary_report = evaluate(contract, sub_ontime, backend=FixedScoreBackend(0.70))
+    assert boundary_report.understanding_score == 70.0
+    assert boundary_report.time_adjustment == 3.0
+    assert boundary_report.final_score == 73.0
+
+    # 3. Custom stable_threshold=75.0 gates 72.0
+    custom_contract = EvalContract(
+        schema_version="2.1",
+        project="custom-gate",
+        time_limit_seconds=180,
+        stable_threshold=75.0,
+        questions=contract.questions,
+    )
+    gated_report = evaluate(custom_contract, sub_ontime, backend=FixedScoreBackend(0.72))
+    assert gated_report.understanding_score == 72.0
+    assert gated_report.time_adjustment == 0.0
+
+    # 4. Overtime penalty still applies when understanding_score < stable_threshold
+    sub_overtime = AnswersSubmission(
+        schema_version="2.1",
+        agent="slow-low-score",
+        elapsed_seconds=200.0,  # 20s overtime -> -2.0
+        answers=answers,
+    )
+    overtime_report = evaluate(contract, sub_overtime, backend=FixedScoreBackend(0.65))
+    assert overtime_report.understanding_score == 65.0
+    assert overtime_report.time_adjustment == -2.0
+    assert overtime_report.final_score == 63.0

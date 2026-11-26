@@ -3,7 +3,7 @@ name: cold-start-test
 description: Load immediately on "agent-cold-start", "cold-start-test", or "harness health check" BEFORE reading any files in the repository to run an unbiased cold-start diagnostic.
 ---
 
-# Autonomous Harness Health Check (Schema v2.0)
+# Autonomous Harness Health Check (Schema v2.1)
 
 Follow this protocol exactly. Do not improvise, wander, or add steps.
 
@@ -23,24 +23,25 @@ If none exists, stop immediately and report that no contract was found (never gr
 ```bash
 agent-cold-start start <eval_path>
 ```
-Capture `session_file`, `answers_file`, and `questions` (`id`, `category`, `question`, `max_words`) from the stdout JSON.
+Capture `session_file`, `answers_file`, optional `language`, `instructions`, and `questions` (`id`, `category`, `question`, `max_words`) from the stdout JSON.
 
 ### 2. Targeted Exploration
 Read harness docs first, then open only the specific code paths required to verify each question.
 
-### 3. Write Schema 2.0 Answers (Shell Only)
-Write JSON to `<answers_file>` via shell, then run `test -s <answers_file>`. Omit `elapsed_seconds`; use `""` for `commit` outside a git repo:
+### 3. Write Schema 2.1 Answers (Shell Only)
+Write JSON to `<answers_file>` via shell, then run `test -s <answers_file>`. Omit `elapsed_seconds`; use `""` for `commit` outside a git repo (`"schema_version": "2.0"` is also accepted):
 ```json
 {
-  "schema_version": "2.0",
+  "schema_version": "2.1",
   "agent": "<agent-name>",
   "commit": "<git-rev-parse-HEAD-or-empty-string>",
   "contaminated": false,
   "answers": [{"id": "q1", "answer": "..."}]
 }
 ```
-Apply these **3 Strict Answer Rules**:
-- **Exact Relative Paths:** Forward-slash repo-relative paths with extensions (e.g., `app/Services/Foo.php`), no leading `./`, no bare `Class::method`.
+Apply these **4 Strict Answer Rules**:
+- **Answer Language:** If `start` outputs a `language` field, write all answers in that language.
+- **Exact Relative Paths:** Explicitly cite the exact repository-relative file paths consulted to answer each question (forward slashes with extensions, e.g., `app/Services/Foo.php`, no leading `./`, no bare `Class::method`).
 - **Strictly Affirmative Phrasing:** State ONLY what the repo uses or mandates. NEVER write prohibited or deprecated commands, even in negation (never write "do not run X").
 - **Word Budget:** Stay ~5 words under `max_words`; ignore the limit when `max_words` is `null`.
 

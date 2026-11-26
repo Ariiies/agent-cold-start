@@ -1,4 +1,4 @@
-"""agent_cold_start - Harness Health Check diagnostic tool for AI agents (Schema v2.0)."""
+"""agent_cold_start - Harness Health Check diagnostic tool for AI agents (Schema v2.0 / v2.1)."""
 
 from agent_cold_start.backends import SimilarityBackend, YenyBackend
 from agent_cold_start.evaluator import (
@@ -17,7 +17,9 @@ from agent_cold_start.schema import (
     AnswersSubmission,
     EvalContract,
     QuestionSpec,
+    SUPPORTED_SCHEMA_VERSIONS,
     SchemaValidationError,
+    ScoringWeights,
     VALID_CATEGORIES,
     load_contract,
     load_submission,
@@ -36,7 +38,9 @@ __all__ = [
     "PathCheckResult",
     "QuestionResult",
     "QuestionSpec",
+    "SUPPORTED_SCHEMA_VERSIONS",
     "SchemaValidationError",
+    "ScoringWeights",
     "SimilarityBackend",
     "VALID_CATEGORIES",
     "YenyBackend",

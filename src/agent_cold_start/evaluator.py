@@ -1,4 +1,4 @@
-"""Core evaluation engine for cold-start repository assessments (Schema v2.0).
+"""Core evaluation engine for cold-start repository assessments (Schema v2.0 / v2.1).
 
 Scores agent answer submissions against evaluation contracts using similarity backends,
 key concepts, path verification, safety guardrails, and contamination detection.
@@ -19,6 +19,7 @@ from agent_cold_start.backends import SimilarityBackend, YenyBackend
 from agent_cold_start.schema import (
     AnswersSubmission,
     EvalContract,
+    ScoringWeights,
 )
 
 
@@ -195,10 +196,14 @@ def evaluate(
         # 2b. Key concepts verification (soft signals, case-insensitive)
         answer_lower = answer_text.lower()
         if q.key_concepts:
-            missing_concepts_list = [
-                c for c in q.key_concepts
-                if c.lower() not in answer_lower
-            ]
+            missing_concepts_list: list[str] = []
+            for concept in q.key_concepts:
+                if isinstance(concept, str):
+                    if concept.lower() not in answer_lower:
+                        missing_concepts_list.append(concept)
+                else:
+                    if not any(alias.lower() in answer_lower for alias in concept):
+                        missing_concepts_list.append(concept[0])
             missing_concepts = tuple(missing_concepts_list)
             matched_count = len(q.key_concepts) - len(missing_concepts)
             concept_score: float | None = (matched_count / len(q.key_concepts)) * 100.0
@@ -260,18 +265,24 @@ def evaluate(
 
         path_results = tuple(path_results_list)
 
-        # 2e. Dynamic score normalization based on populated fields
+        # 2e. Dynamic score normalization based on configured weights & populated fields
         has_concepts = len(q.key_concepts) > 0
         has_paths = len(q.expected_paths) > 0
+        weights = getattr(baseline, "scoring_weights", ScoringWeights())
 
-        if has_concepts and has_paths:
-            q_score = 0.50 * similarity_score + 0.30 * (concept_score or 0.0) + 0.20 * (path_score or 0.0)
-        elif has_concepts and not has_paths:
-            q_score = 0.65 * similarity_score + 0.35 * (concept_score or 0.0)
-        elif not has_concepts and has_paths:
-            q_score = 0.70 * similarity_score + 0.30 * (path_score or 0.0)
+        w_sim = weights.similarity
+        w_concepts = weights.concepts if has_concepts else 0.0
+        w_paths = weights.paths if has_paths else 0.0
+        active_total = w_sim + w_concepts + w_paths
+
+        if active_total > 0.0:
+            q_score = (
+                (w_sim / active_total) * similarity_score
+                + (w_concepts / active_total) * (concept_score or 0.0)
+                + (w_paths / active_total) * (path_score or 0.0)
+            )
         else:
-            q_score = 1.00 * similarity_score
+            q_score = similarity_score
 
         q_score = round(max(0.0, min(100.0, q_score)), 2)
 
@@ -311,7 +322,7 @@ def evaluate(
     if answers.elapsed_seconds is None:
         time_adjustment = 0.0
     elif answers.elapsed_seconds <= baseline.time_limit_seconds:
-        time_adjustment = 3.0 if understanding_score > 0.0 else 0.0
+        time_adjustment = 3.0 if understanding_score >= baseline.stable_threshold else 0.0
     else:
         overtime = answers.elapsed_seconds - baseline.time_limit_seconds
         penalty = min(15.0, float(math.ceil(overtime / 15.0)))

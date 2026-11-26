@@ -1,6 +1,6 @@
 # agent-cold-start
 
-Harness Health Check diagnostic tool and cold-start benchmark for AI coding agents (Schema v2.0).
+Harness Health Check diagnostic tool and cold-start benchmark for AI coding agents (Schema v2.1, backward compatible with Schema v2.0).
 
 `agent-cold-start` deterministically evaluates repository onboarding clarity and harness health. Powered by `yeny` as an in-memory similarity backend (`persist=False`), it classifies repository comprehension into actionable 5-tier health states (`OPTIMAL`, `HEALTHY`, `STABLE`, `DEGRADED`, `AT_RISK`, plus `INVALID`) with built-in anti-contamination safeguards.
 
@@ -37,8 +37,16 @@ mkdir -p ~/.agents/skills && cp -r skill/cold-start-test ~/.agents/skills/
 
 ## 2. Per-Project Evaluation Contract (`eval.json`)
 
-Place an evaluation specification adhering to Schema `2.0` at `.harness/eval.json` (or `eval.json` at root).
+Place an evaluation specification adhering to Schema `2.1` (or `2.0`) at `.harness/eval.json` (or `eval.json` at root).
 See [examples/basic/eval.json](examples/basic/eval.json) for reference.
+
+### Schema v2.1 Features & Defaults
+- **`schema_version`**: Accepts `"2.1"` and `"2.0"` (contracts and submissions).
+- **`language`** *(optional)*: Expected answer language (e.g., `"en"`, `"es"`). Emitted in sanitized `start` output so agents answer in the contract's language.
+- **`scoring_weights`** *(optional)*: Component weights object with keys `concepts`, `paths`, and `similarity`. Defaults to `{"concepts": 0.50, "paths": 0.25, "similarity": 0.25}`. All values must be finite numbers `>= 0.0` summing to `1.0` (within `1e-6`).
+- **Dynamic Weight Redistribution**: If a question omits `expected_paths` or `key_concepts`, active component weights are proportionally re-normalized to sum to `1.0`.
+- **Alias Groups in `key_concepts`**: Each entry may be a string or a non-empty list of alias strings (e.g., `["in-memory", "in memory", "RAM"]`). Matching any alias satisfies the concept; missing concepts report the first alias as the canonical label.
+- **Time Adjustment Gate**: Positive on-time bonus (`+3.0`) is awarded only when `understanding_score >= stable_threshold` (default `70.0%`). Overtime penalties remain unchanged when `elapsed_seconds > time_limit_seconds`.
 
 ### Health States & Scoring
 Configurable per-contract thresholds default to `90.0 / 80.0 / 70.0 / 60.0`:
