@@ -33,6 +33,9 @@ def format_text_report(report: EvaluationReport) -> str:
     adj_str = f"+{report.time_adjustment:.2f}" if report.time_adjustment > 0 else f"{report.time_adjustment:.2f}"
     lines.append(f"Time Adjustment:  {adj_str}")
 
+    if report.harness_penalty > 0.0 or report.missing_harness_files:
+        lines.append(f"Harness Penalty:  -{report.harness_penalty:.2f}")
+
     if report.elapsed_seconds is not None:
         time_status = "PASS" if report.time_passed else "EXCEEDED"
         lines.append(
@@ -132,7 +135,14 @@ def format_text_report(report: EvaluationReport) -> str:
         for gap in path_gaps:
             lines.append(f"  - {gap}")
 
-    # 4. Actionable Section: UNKNOWN ANSWER IDS
+    # 4. Actionable Section: MISSING HARNESS FILES
+    if report.missing_harness_files:
+        lines.append("-" * 72)
+        lines.append("MISSING HARNESS FILES:")
+        for missing_file in report.missing_harness_files:
+            lines.append(f"  - {missing_file} (NOT FOUND ON DISK)")
+
+    # 5. Actionable Section: UNKNOWN ANSWER IDS
     if report.unknown_answer_ids:
         lines.append("-" * 72)
         lines.append("UNKNOWN ANSWER IDS (IGNORED):")

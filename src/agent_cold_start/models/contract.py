@@ -11,6 +11,7 @@ from agent_cold_start.exceptions import SchemaValidationError
 from agent_cold_start.models.constants import (
     CONFIG_SCHEMA_VERSION,
     DEFAULT_MAX_WORDS,
+    HARNESS_CHECKS_KEYS,
     SCORING_WEIGHT_KEYS,
     SCORING_WEIGHT_SUM_TOLERANCE,
     SUPPORTED_SCHEMA_VERSIONS,
@@ -285,8 +286,79 @@ class QuestionSpec:
 
 
 @dataclass(frozen=True)
+class HarnessChecks:
+    """Repository harness file verification configuration."""
+
+    required_files: tuple[str, ...] = ()
+    missing_file_penalty: float = 5.0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.required_files, (list, tuple)):
+            raise SchemaValidationError(
+                "HarnessChecks.required_files must be a list of repository-relative paths."
+            )
+        validated_files = tuple(
+            _validate_expected_path(path, f"HarnessChecks.required_files[{idx}]")
+            for idx, path in enumerate(self.required_files)
+        )
+        object.__setattr__(self, "required_files", validated_files)
+
+        if not _is_number(self.missing_file_penalty) or float(self.missing_file_penalty) < 0.0:
+            raise SchemaValidationError(
+                "HarnessChecks.missing_file_penalty must be a finite number >= 0.0, "
+                f"got {self.missing_file_penalty!r}."
+            )
+        object.__setattr__(self, "missing_file_penalty", float(self.missing_file_penalty))
+
+
+def _validate_harness_checks(
+    raw: Any,
+    field_name: str = "Config.harness_checks",
+) -> HarnessChecks:
+    """Validate an optional harness_checks mapping into a HarnessChecks instance."""
+    if raw is None:
+        return HarnessChecks()
+    if isinstance(raw, HarnessChecks):
+        return raw
+    if not isinstance(raw, dict):
+        raise SchemaValidationError(
+            f"{field_name} must be a mapping (dict), got {type(raw).__name__}."
+        )
+
+    extra_keys = sorted(set(raw.keys()) - set(HARNESS_CHECKS_KEYS))
+    if extra_keys:
+        raise SchemaValidationError(
+            f"{field_name} contains unsupported keys: {', '.join(extra_keys)}."
+        )
+
+    raw_files = raw.get("required_files")
+    if raw_files is None:
+        required_files: tuple[str, ...] = ()
+    elif not isinstance(raw_files, (list, tuple)):
+        raise SchemaValidationError(
+            f"{field_name}.required_files must be a list of strings."
+        )
+    else:
+        required_files = tuple(
+            _validate_expected_path(path, f"{field_name}.required_files[{idx}]")
+            for idx, path in enumerate(raw_files)
+        )
+
+    penalty = raw.get("missing_file_penalty", 5.0)
+    if not _is_number(penalty) or float(penalty) < 0.0:
+        raise SchemaValidationError(
+            f"{field_name}.missing_file_penalty must be a finite number >= 0.0, got {penalty!r}."
+        )
+
+    return HarnessChecks(
+        required_files=required_files,
+        missing_file_penalty=float(penalty),
+    )
+
+
+@dataclass(frozen=True)
 class EvalConfig:
-    """Optional configuration contract for Schema v3.0 (config.json)."""
+    """Optional configuration contract for Schema v3.0 (config.yaml / config.yml / config.json)."""
 
     schema_version: str = CONFIG_SCHEMA_VERSION
     project: str = "default"
@@ -296,6 +368,8 @@ class EvalConfig:
     thresholds: Thresholds = field(default_factory=Thresholds)
     scoring_weights: ScoringWeights = field(default_factory=ScoringWeights)
     global_forbidden: tuple[str, ...] = ()
+    harness_checks: HarnessChecks = field(default_factory=HarnessChecks)
+    enforce_time_cap: bool = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.schema_version, str) or self.schema_version != CONFIG_SCHEMA_VERSION:
@@ -322,6 +396,11 @@ class EvalConfig:
                 f"EvalConfig.default_max_words must be an integer > 0, got {self.default_max_words!r}."
             )
 
+        if not isinstance(self.enforce_time_cap, bool):
+            raise SchemaValidationError(
+                f"EvalConfig.enforce_time_cap must be a boolean, got {self.enforce_time_cap!r}."
+            )
+
         object.__setattr__(
             self,
             "thresholds",
@@ -336,6 +415,11 @@ class EvalConfig:
             self,
             "global_forbidden",
             tuple(_validate_string_list(self.global_forbidden, "EvalConfig.global_forbidden")),
+        )
+        object.__setattr__(
+            self,
+            "harness_checks",
+            _validate_harness_checks(self.harness_checks, "EvalConfig.harness_checks"),
         )
 
 
@@ -355,6 +439,8 @@ class EvalContract:
     scoring_weights: ScoringWeights = field(default_factory=ScoringWeights)
     default_max_words: int = DEFAULT_MAX_WORDS
     global_forbidden: list[str] = field(default_factory=list)
+    harness_checks: HarnessChecks = field(default_factory=HarnessChecks)
+    enforce_time_cap: bool = True
 
     @property
     def thresholds(self) -> Thresholds:
@@ -408,6 +494,15 @@ class EvalContract:
             "EvalContract.global_forbidden",
         )
 
+        if not isinstance(self.enforce_time_cap, bool):
+            raise SchemaValidationError(
+                f"EvalContract.enforce_time_cap must be a boolean, got {self.enforce_time_cap!r}."
+            )
+        self.harness_checks = _validate_harness_checks(
+            self.harness_checks,
+            "EvalContract.harness_checks",
+        )
+
         if not isinstance(self.questions, (list, tuple)):
             raise SchemaValidationError("EvalContract.questions must be a list.")
 
@@ -432,6 +527,7 @@ class EvalContract:
 __all__ = [
     "EvalConfig",
     "EvalContract",
+    "HarnessChecks",
     "QuestionSpec",
     "ScoringWeights",
     "Thresholds",
@@ -439,6 +535,7 @@ __all__ = [
     "_is_int",
     "_is_number",
     "_validate_expected_path",
+    "_validate_harness_checks",
     "_validate_key_concept_item",
     "_validate_scoring_weights",
     "_validate_string_list",

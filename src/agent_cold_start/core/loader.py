@@ -1,4 +1,4 @@
-"""Contract, configuration, and submission JSON loaders and validators."""
+"""Contract, configuration, and submission JSON/YAML loaders and validators."""
 
 from __future__ import annotations
 
@@ -6,8 +6,14 @@ import json
 from pathlib import Path
 from typing import Any
 
+try:
+    import yaml
+except ImportError:  # pragma: no cover
+    yaml = None  # type: ignore[assignment]
+
 from agent_cold_start.exceptions import SchemaValidationError
 from agent_cold_start.models.constants import (
+    CONFIG_FILENAMES,
     CONFIG_SCHEMA_VERSION,
     DEFAULT_MAX_WORDS,
     LEGACY_CONTRACT_SCHEMA_VERSIONS,
@@ -18,6 +24,7 @@ from agent_cold_start.models.constants import (
 from agent_cold_start.models.contract import (
     EvalConfig,
     EvalContract,
+    HarnessChecks,
     QuestionSpec,
     ScoringWeights,
     Thresholds,
@@ -25,6 +32,7 @@ from agent_cold_start.models.contract import (
     _is_int,
     _is_number,
     _validate_expected_path,
+    _validate_harness_checks,
     _validate_key_concept_item,
     _validate_scoring_weights,
     _validate_string_list,
@@ -160,10 +168,10 @@ def _validate_question_list(
 
 
 def validate_config_dict(data: dict[str, Any]) -> EvalConfig:
-    """Validate a dictionary representing an optional Schema v3.0 config.json payload."""
+    """Validate a dictionary representing an optional Schema v3.0 config payload."""
     if not isinstance(data, dict):
         raise SchemaValidationError(
-            f"Configuration payload must be a JSON object (dict), got {type(data).__name__}."
+            f"Configuration payload must be a mapping (dict), got {type(data).__name__}."
         )
 
     schema_version = data.get("schema_version", CONFIG_SCHEMA_VERSION)
@@ -195,13 +203,26 @@ def validate_config_dict(data: dict[str, Any]) -> EvalConfig:
             f"Config.default_max_words must be an integer > 0, got {default_max_words!r}."
         )
 
+    enforce_time_cap = data.get("enforce_time_cap", True)
+    if not isinstance(enforce_time_cap, bool):
+        raise SchemaValidationError(
+            f"Config.enforce_time_cap must be a boolean, got {enforce_time_cap!r}."
+        )
+
     thresholds = _validate_thresholds(data.get("thresholds"), "Config.thresholds")
     scoring_weights = _validate_scoring_weights(
         data.get("scoring_weights"),
         "Config.scoring_weights",
     )
+    raw_global_forbidden = data.get("global_forbidden", [])
+    if raw_global_forbidden is None:
+        raw_global_forbidden = []
     global_forbidden = tuple(
-        _validate_string_list(data.get("global_forbidden", []), "Config.global_forbidden")
+        _validate_string_list(raw_global_forbidden, "Config.global_forbidden")
+    )
+    harness_checks = _validate_harness_checks(
+        data.get("harness_checks"),
+        "Config.harness_checks",
     )
 
     return EvalConfig(
@@ -213,6 +234,8 @@ def validate_config_dict(data: dict[str, Any]) -> EvalConfig:
         thresholds=thresholds,
         scoring_weights=scoring_weights,
         global_forbidden=global_forbidden,
+        harness_checks=harness_checks,
+        enforce_time_cap=enforce_time_cap,
     )
 
 
@@ -303,6 +326,33 @@ def _validate_legacy_contract_dict(
 
     default_max_words = config.default_max_words if config is not None else DEFAULT_MAX_WORDS
     global_forbidden = list(config.global_forbidden) if config is not None else []
+
+    if config is not None and raw_config is not None and "harness_checks" in raw_config:
+        harness_checks = config.harness_checks
+    elif "harness_checks" in data and data["harness_checks"] is not None:
+        harness_checks = _validate_harness_checks(
+            data["harness_checks"],
+            "Contract.harness_checks",
+        )
+    elif config is not None:
+        harness_checks = config.harness_checks
+    else:
+        harness_checks = HarnessChecks()
+
+    if config is not None and raw_config is not None and "enforce_time_cap" in raw_config:
+        enforce_time_cap = config.enforce_time_cap
+    elif "enforce_time_cap" in data:
+        enforce_time_cap = data["enforce_time_cap"]
+    elif config is not None:
+        enforce_time_cap = config.enforce_time_cap
+    else:
+        enforce_time_cap = True
+
+    if not isinstance(enforce_time_cap, bool):
+        raise SchemaValidationError(
+            f"Contract.enforce_time_cap must be a boolean, got {enforce_time_cap!r}."
+        )
+
     questions = _validate_question_list(
         data["questions"],
         default_max_words=default_max_words,
@@ -322,6 +372,8 @@ def _validate_legacy_contract_dict(
         scoring_weights=scoring_weights,
         default_max_words=default_max_words,
         global_forbidden=global_forbidden,
+        harness_checks=harness_checks,
+        enforce_time_cap=enforce_time_cap,
     )
 
 
@@ -332,8 +384,8 @@ def validate_contract_dict(
     """Validate a Schema v3.0 array or legacy Schema v2.0 / v2.1 object payload.
 
     Args:
-        data: Parsed JSON payload from eval.json (list for v3.0, dict for v2.0/v2.1).
-        config: Optional validated EvalConfig from config.json.
+        data: Parsed payload from eval contract (list for v3.0, dict for v2.0/v2.1).
+        config: Optional validated EvalConfig from config.yaml/yml/json.
 
     Returns:
         Validated EvalContract dataclass.
@@ -361,6 +413,8 @@ def validate_contract_dict(
             scoring_weights=cfg.scoring_weights,
             default_max_words=cfg.default_max_words,
             global_forbidden=list(cfg.global_forbidden),
+            harness_checks=cfg.harness_checks,
+            enforce_time_cap=cfg.enforce_time_cap,
         )
 
     if isinstance(data, dict):
@@ -391,15 +445,44 @@ def _read_json_file(path: str | Path, not_found_label: str, error_label: str) ->
         ) from err
 
 
+def _read_structured_file(path: str | Path, not_found_label: str, error_label: str) -> Any:
+    """Read and parse a YAML (.yaml/.yml) or JSON file."""
+    path_obj = Path(path)
+    if not path_obj.is_file():
+        raise SchemaValidationError(f"{not_found_label} not found: {path}")
+
+    if path_obj.suffix.lower() in (".yaml", ".yml"):
+        if yaml is None:
+            raise SchemaValidationError(
+                f"PyYAML is required to load YAML {error_label} '{path}'. Install pyyaml>=6.0."
+            )
+        try:
+            with path_obj.open("r", encoding="utf-8") as f:
+                return yaml.safe_load(f)
+        except yaml.YAMLError as err:
+            raise SchemaValidationError(
+                f"Malformed YAML in {error_label} '{path}': {err}"
+            ) from err
+        except OSError as err:
+            raise SchemaValidationError(
+                f"Cannot read {error_label} '{path}': {err}"
+            ) from err
+
+    return _read_json_file(path_obj, not_found_label, error_label)
+
+
 def _load_config_raw(path: str | Path) -> tuple[dict[str, Any], EvalConfig]:
-    """Load and validate a config.json file, returning both raw dict and EvalConfig."""
-    data = _read_json_file(path, "Config file", "config file")
+    """Load and validate a config file (.yaml/.yml/.json), returning raw dict and EvalConfig."""
+    path_obj = Path(path)
+    data = _read_structured_file(path_obj, "Config file", "config file")
+    if data is None and path_obj.suffix.lower() in (".yaml", ".yml"):
+        data = {}
     config = validate_config_dict(data)
     return data, config
 
 
 def load_config(path: str | Path) -> EvalConfig:
-    """Load and validate an optional Schema v3.0 config.json file."""
+    """Load and validate an optional Schema v3.0 config file (.yaml/.yml/.json)."""
     _, config = _load_config_raw(path)
     return config
 
@@ -408,31 +491,34 @@ def load_contract(
     path: str | Path,
     config_path: str | Path | None = None,
 ) -> EvalContract:
-    """Load and validate an evaluation contract JSON file with optional config discovery.
+    """Load and validate an evaluation contract file (.json/.yaml/.yml) with config discovery.
 
     Args:
-        path: Path to eval.json.
-        config_path: Optional explicit path to config.json. If omitted, looks for a
-            sibling config.json next to eval.json before falling back to defaults.
+        path: Path to eval contract file.
+        config_path: Optional explicit path to config file. If omitted, checks sibling
+            config.yaml, config.yml, and config.json next to the eval file before
+            falling back to built-in defaults.
 
     Returns:
         Validated EvalContract instance.
 
     Raises:
-        SchemaValidationError: If file does not exist, JSON is malformed,
+        SchemaValidationError: If file does not exist, syntax is malformed,
             or schema constraints are violated.
     """
     path_obj = Path(path)
-    data = _read_json_file(path_obj, "Evaluation contract file", "contract file")
+    data = _read_structured_file(path_obj, "Evaluation contract file", "contract file")
 
     raw_config: dict[str, Any] | None = None
     config: EvalConfig | None = None
     if config_path is not None:
         raw_config, config = _load_config_raw(config_path)
     else:
-        sibling_config = path_obj.parent / "config.json"
-        if sibling_config.is_file():
-            raw_config, config = _load_config_raw(sibling_config)
+        for cfg_name in CONFIG_FILENAMES:
+            sibling_config = path_obj.parent / cfg_name
+            if sibling_config.is_file():
+                raw_config, config = _load_config_raw(sibling_config)
+                break
 
     if isinstance(data, list):
         return validate_contract_dict(data, config=config)

@@ -9,7 +9,7 @@ from agent_cold_start.models.report import EvaluationReport
 
 
 def format_json_report(report: EvaluationReport) -> str:
-    """Format an EvaluationReport as pretty-printed JSON.
+    """Format an EvaluationReport (including harness_penalty and missing_harness_files) as JSON.
 
     Args:
         report: The EvaluationReport instance to serialize.

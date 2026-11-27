@@ -128,6 +128,39 @@ def check_expected_paths(
     return path_score, tuple(missing_paths_list), tuple(path_results_list)
 
 
+def check_harness_files(
+    required_files: Sequence[str],
+    repo_root: Path | None,
+    penalty_per_file: float = 5.0,
+) -> tuple[tuple[str, ...], float]:
+    """Verify required harness files exist inside repo_root and compute total penalty."""
+    if not required_files:
+        return (), 0.0
+
+    base_root = repo_root.resolve() if repo_root is not None else Path.cwd().resolve()
+    missing_list: list[str] = []
+
+    for raw_path in required_files:
+        norm_p = normalize_expected_path(raw_path)
+        if not norm_p or norm_p == "." or ".." in norm_p.split("/"):
+            missing_list.append(raw_path)
+            continue
+
+        candidate = (base_root / norm_p).resolve()
+        try:
+            candidate.relative_to(base_root)
+            exists = candidate.is_file()
+        except ValueError:
+            exists = False
+
+        if not exists:
+            missing_list.append(raw_path)
+
+    missing = tuple(missing_list)
+    penalty = round(len(missing) * float(penalty_per_file), 2)
+    return missing, penalty
+
+
 def compute_question_score(
     similarity_score: float,
     concept_score: float | None,
@@ -190,6 +223,7 @@ def determine_health_status(
     contaminated: bool,
     contract: EvalContract,
     strict: bool,
+    time_passed: bool = True,
 ) -> tuple[str, str, bool]:
     """Determine HarnessHealth classification, contamination reason, and pass boolean."""
     if contaminated:
@@ -207,6 +241,10 @@ def determine_health_status(
             health_status = HarnessHealth.HEALTHY.value
         else:
             health_status = HarnessHealth.OPTIMAL.value
+
+        if getattr(contract, "enforce_time_cap", True) and not time_passed:
+            if health_status in (HarnessHealth.OPTIMAL.value, HarnessHealth.HEALTHY.value):
+                health_status = HarnessHealth.STABLE.value
 
     passing_states = (
         (
@@ -229,6 +267,7 @@ __all__ = [
     "aggregate_understanding_score",
     "check_expected_paths",
     "check_forbidden_patterns",
+    "check_harness_files",
     "compile_forbidden_pattern",
     "compute_question_score",
     "compute_time_adjustment",

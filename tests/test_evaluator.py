@@ -9,13 +9,15 @@ import pytest
 from agent_cold_start.matchers import DefaultMatcher, TextMatcher
 from agent_cold_start.core.evaluator import evaluate
 from agent_cold_start.core.loader import validate_contract_dict
-from agent_cold_start.formatters import format_text_report
+from agent_cold_start.core.scoring import check_harness_files
+from agent_cold_start.formatters import format_json_report, format_text_report
 from agent_cold_start.models import (
     AnswerItem,
     AnswersSubmission,
     EvalConfig,
     EvalContract,
     EvaluationReport,
+    HarnessChecks,
     HarnessHealth,
     PathCheckResult,
     QuestionResult,
@@ -1290,3 +1292,156 @@ def test_v30_config_weights_aliases_and_time_gate_together(tmp_path: Path) -> No
     assert report.time_adjustment == 3.0
     assert report.final_score == 78.5
     assert report.health_status == HarnessHealth.STABLE.value
+
+
+# ---------------------------------------------------------------------------
+# Harness File Checks & Strict Time-Cap Enforcement Tests
+# ---------------------------------------------------------------------------
+
+def test_check_harness_files_present_missing_and_traversal(tmp_path: Path) -> None:
+    assert check_harness_files((), tmp_path, 5.0) == ((), 0.0)
+
+    (tmp_path / "AGENTS.md").write_text("# Agents", encoding="utf-8")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/DECISIONS.md").write_text("# Decisions", encoding="utf-8")
+
+    missing_none, penalty_none = check_harness_files(
+        ("AGENTS.md", "docs/DECISIONS.md"),
+        tmp_path,
+        5.0,
+    )
+    assert missing_none == ()
+    assert penalty_none == 0.0
+
+    missing_some, penalty_some = check_harness_files(
+        ("AGENTS.md", "PROGRESS.md", "../outside.md"),
+        tmp_path,
+        5.0,
+    )
+    assert missing_some == ("PROGRESS.md", "../outside.md")
+    assert penalty_some == 10.0
+
+    # repo_root=None falls back to cwd
+    orig_cwd = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        missing_cwd, penalty_cwd = check_harness_files(("AGENTS.md", "MISSING.md"), None, 4.0)
+        assert missing_cwd == ("MISSING.md",)
+        assert penalty_cwd == 4.0
+    finally:
+        os.chdir(orig_cwd)
+
+
+def test_evaluate_harness_file_penalty_and_report_formatting(tmp_path: Path) -> None:
+    (tmp_path / "AGENTS.md").write_text("# Agents", encoding="utf-8")
+
+    cfg = EvalConfig(
+        project="harness-check",
+        harness_checks=HarnessChecks(
+            required_files=("AGENTS.md", "PROGRESS.md", "docs/ARCHITECTURE.md"),
+            missing_file_penalty=5.0,
+        ),
+    )
+    contract = validate_contract_dict(
+        [
+            {"question": "Q1?", "expected_answer": "A1."},
+            {"question": "Q2?", "expected_answer": "A2."},
+            {"question": "Q3?", "expected_answer": "A3."},
+        ],
+        config=cfg,
+    )
+    sub = AnswersSubmission(
+        schema_version="3.0",
+        agent="harness-agent",
+        elapsed_seconds=30.0,
+        answers=[
+            AnswerItem(id="q1", answer="A1."),
+            AnswerItem(id="q2", answer="A2."),
+            AnswerItem(id="q3", answer="A3."),
+        ],
+    )
+
+    # Understanding = 100.0, time_adjustment = +3.0, harness_penalty = 10.0 -> 93.0 (clamped)
+    report = evaluate(contract, sub, repo_root=tmp_path, matcher=DeterministicScoreMatcher())
+    assert report.missing_harness_files == ("PROGRESS.md", "docs/ARCHITECTURE.md")
+    assert report.harness_penalty == 10.0
+    assert report.final_score == 93.0
+    assert report.health_status == HarnessHealth.OPTIMAL.value
+
+    text = format_text_report(report)
+    assert "Harness Penalty:  -10.00" in text
+    assert "MISSING HARNESS FILES:" in text
+    assert "PROGRESS.md (NOT FOUND ON DISK)" in text
+    assert "docs/ARCHITECTURE.md (NOT FOUND ON DISK)" in text
+
+    json_text = format_json_report(report)
+    assert '"harness_penalty": 10.0' in json_text
+    assert '"PROGRESS.md"' in json_text
+
+    # Clamping at 0.0 when penalty exceeds score
+    huge_penalty_cfg = EvalConfig(
+        harness_checks=HarnessChecks(
+            required_files=("MISSING_A.md", "MISSING_B.md"),
+            missing_file_penalty=60.0,
+        ),
+    )
+    clamped_contract = validate_contract_dict(
+        [
+            {"question": "Q1?", "expected_answer": "A1."},
+            {"question": "Q2?", "expected_answer": "A2."},
+            {"question": "Q3?", "expected_answer": "A3."},
+        ],
+        config=huge_penalty_cfg,
+    )
+    clamped_report = evaluate(
+        clamped_contract,
+        sub,
+        repo_root=tmp_path,
+        matcher=_FixedScoreMatcher(0.5),
+    )
+    assert clamped_report.final_score == 0.0
+    assert clamped_report.health_status == HarnessHealth.AT_RISK.value
+
+
+def test_enforce_time_cap_caps_optimal_and_healthy_to_stable() -> None:
+    questions = [
+        {"question": "Q1?", "expected_answer": "A1."},
+        {"question": "Q2?", "expected_answer": "A2."},
+        {"question": "Q3?", "expected_answer": "A3."},
+    ]
+    answers = [
+        AnswerItem(id="q1", answer="A1."),
+        AnswerItem(id="q2", answer="A2."),
+        AnswerItem(id="q3", answer="A3."),
+    ]
+    sub_overtime = AnswersSubmission(
+        schema_version="3.0",
+        agent="overtime-agent",
+        elapsed_seconds=195.0,  # 15s overtime -> -1.0 adjustment
+        answers=answers,
+    )
+
+    # 1. enforce_time_cap=True caps OPTIMAL (99.0) -> STABLE
+    capped_contract = validate_contract_dict(questions, config=EvalConfig(enforce_time_cap=True))
+    rep_opt = evaluate(capped_contract, sub_overtime, matcher=DeterministicScoreMatcher())
+    assert rep_opt.time_passed is False
+    assert rep_opt.final_score == 99.0
+    assert rep_opt.health_status == HarnessHealth.STABLE.value
+    assert rep_opt.passed is True
+
+    # 2. enforce_time_cap=True caps HEALTHY (84.0) -> STABLE
+    rep_healthy = evaluate(capped_contract, sub_overtime, matcher=_FixedScoreMatcher(0.85))
+    assert rep_healthy.final_score == 84.0
+    assert rep_healthy.health_status == HarnessHealth.STABLE.value
+
+    # 3. enforce_time_cap=True does NOT promote DEGRADED (64.0) or AT_RISK
+    rep_degraded = evaluate(capped_contract, sub_overtime, matcher=_FixedScoreMatcher(0.65))
+    assert rep_degraded.final_score == 64.0
+    assert rep_degraded.health_status == HarnessHealth.DEGRADED.value
+
+    # 4. enforce_time_cap=False disables the cap -> OPTIMAL remains OPTIMAL
+    uncapped_contract = validate_contract_dict(questions, config=EvalConfig(enforce_time_cap=False))
+    rep_uncapped = evaluate(uncapped_contract, sub_overtime, matcher=DeterministicScoreMatcher())
+    assert rep_uncapped.time_passed is False
+    assert rep_uncapped.final_score == 99.0
+    assert rep_uncapped.health_status == HarnessHealth.OPTIMAL.value

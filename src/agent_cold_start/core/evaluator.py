@@ -11,13 +11,14 @@ from agent_cold_start.core.scoring import (
     aggregate_understanding_score,
     check_expected_paths,
     check_forbidden_patterns,
+    check_harness_files,
     compute_question_score,
     compute_time_adjustment,
     determine_health_status,
     merge_forbidden_patterns,
     score_key_concepts,
 )
-from agent_cold_start.models.contract import EvalContract, ScoringWeights
+from agent_cold_start.models.contract import EvalContract, HarnessChecks, ScoringWeights
 from agent_cold_start.models.report import EvaluationReport, QuestionResult
 from agent_cold_start.models.submission import AnswersSubmission
 
@@ -121,7 +122,7 @@ def evaluate(
             )
         )
 
-    # 3. Global scoring aggregation and time modifier
+    # 3. Global scoring aggregation, time modifier, and harness file checks
     understanding_score = aggregate_understanding_score(question_results, baseline.questions)
     time_passed, time_adjustment = compute_time_adjustment(
         answers.elapsed_seconds,
@@ -129,7 +130,16 @@ def evaluate(
         understanding_score,
         baseline.stable_threshold,
     )
-    final_score = round(max(0.0, min(100.0, understanding_score + time_adjustment)), 2)
+    harness_checks = getattr(baseline, "harness_checks", HarnessChecks())
+    missing_harness_files, harness_penalty = check_harness_files(
+        harness_checks.required_files,
+        resolved_repo_root,
+        harness_checks.missing_file_penalty,
+    )
+    final_score = round(
+        max(0.0, min(100.0, understanding_score + time_adjustment - harness_penalty)),
+        2,
+    )
 
     # 4. Contamination detection and health status classification
     is_contaminated = getattr(answers, "contaminated", False)
@@ -144,6 +154,7 @@ def evaluate(
         is_contaminated,
         baseline,
         strict,
+        time_passed=time_passed,
     )
 
     return EvaluationReport(
@@ -168,6 +179,8 @@ def evaluate(
         question_results=tuple(question_results),
         unknown_answer_ids=unknown_answer_ids,
         passed=passed,
+        missing_harness_files=missing_harness_files,
+        harness_penalty=harness_penalty,
     )
 
 

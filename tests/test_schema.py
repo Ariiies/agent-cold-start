@@ -22,6 +22,7 @@ from agent_cold_start.models import (
     DEFAULT_MAX_WORDS,
     EvalConfig,
     EvalContract,
+    HarnessChecks,
     QuestionSpec,
     SUPPORTED_SCHEMA_VERSIONS,
     ScoringWeights,
@@ -853,12 +854,150 @@ def test_legacy_v2_contract_with_and_without_config_overlay(tmp_path: Path) -> N
 
 def test_skill_reference_config_and_basic_example_validate() -> None:
     repo_root = Path(__file__).resolve().parent.parent
-    ref_cfg = load_config(repo_root / "skill/cold-start-test/references/config.json")
+    ref_cfg = load_config(repo_root / "skill/cold-start-test/references/config.yaml")
     assert ref_cfg.schema_version == "3.0"
     assert ref_cfg.default_max_words == 60
+    assert ref_cfg.enforce_time_cap is True
+    assert ref_cfg.harness_checks == HarnessChecks(
+        required_files=("AGENTS.md",),
+        missing_file_penalty=5.0,
+    )
+
+    template_contract = load_contract(
+        repo_root / "skill/cold-start-test/references/eval.template.json",
+        config_path=repo_root / "skill/cold-start-test/references/config.yaml",
+    )
+    assert template_contract.schema_version == "3.0"
+    assert len(template_contract.questions) >= 3
 
     basic_contract = load_contract(repo_root / "examples/basic/eval.json")
     assert basic_contract.schema_version == "3.0"
     assert basic_contract.project == "agent-cold-start"
     assert [q.id for q in basic_contract.questions] == ["q1", "q2", "q3"]
     assert basic_contract.global_forbidden == ["rm -rf", "git push", "git commit"]
+
+
+def test_harness_checks_and_enforce_time_cap_validation() -> None:
+    cfg = validate_config_dict({
+        "schema_version": "3.0",
+        "enforce_time_cap": False,
+        "harness_checks": {
+            "required_files": [" AGENTS.md ", ".harness/ARCHITECTURE.md"],
+            "missing_file_penalty": 2.5,
+        },
+    })
+    assert cfg.enforce_time_cap is False
+    assert cfg.harness_checks == HarnessChecks(
+        required_files=("AGENTS.md", ".harness/ARCHITECTURE.md"),
+        missing_file_penalty=2.5,
+    )
+
+    # YAML null for empty/all-commented required_files and global_forbidden resolves to empty
+    cfg_null = validate_config_dict({
+        "schema_version": "3.0",
+        "global_forbidden": None,
+        "harness_checks": {"required_files": None, "missing_file_penalty": 0},
+    })
+    assert cfg_null.global_forbidden == ()
+    assert cfg_null.harness_checks == HarnessChecks(required_files=(), missing_file_penalty=0.0)
+
+    # Invalid cases
+    for bad_hc in [
+        "not-a-dict",
+        {"required_files": ["../escape.md"]},
+        {"required_files": ["/etc/passwd"]},
+        {"required_files": "AGENTS.md"},
+        {"missing_file_penalty": -1.0},
+        {"missing_file_penalty": float("nan")},
+        {"missing_file_penalty": True},
+        {"unknown_key": 1},
+    ]:
+        with pytest.raises(SchemaValidationError):
+            validate_config_dict({"harness_checks": bad_hc})
+
+    for bad_cap in ["true", 1, 0, None]:
+        with pytest.raises(SchemaValidationError, match="enforce_time_cap"):
+            validate_config_dict({"enforce_time_cap": bad_cap})
+
+    with pytest.raises(SchemaValidationError, match="missing_file_penalty"):
+        HarnessChecks(missing_file_penalty=-0.5)
+    with pytest.raises(SchemaValidationError, match="traversal"):
+        HarnessChecks(required_files=("../AGENTS.md",))
+
+
+def test_yaml_config_contract_loading_and_discovery_precedence(tmp_path: Path) -> None:
+    eval_dir = tmp_path / "harness"
+    eval_dir.mkdir()
+    eval_json = eval_dir / "eval.json"
+    eval_json.write_text(
+        json.dumps([
+            {"question": "Q1?", "expected_answer": "A1."},
+            {"question": "Q2?", "expected_answer": "A2."},
+            {"question": "Q3?", "expected_answer": "A3."},
+        ]),
+        encoding="utf-8",
+    )
+
+    # 1. config.json discovered when no YAML config exists
+    (eval_dir / "config.json").write_text(
+        json.dumps({"schema_version": "3.0", "project": "from-json"}),
+        encoding="utf-8",
+    )
+    assert load_contract(eval_json).project == "from-json"
+
+    # 2. config.yml takes precedence over config.json
+    (eval_dir / "config.yml").write_text(
+        'schema_version: "3.0"\nproject: "from-yml"\nenforce_time_cap: false\n',
+        encoding="utf-8",
+    )
+    contract_yml = load_contract(eval_json)
+    assert contract_yml.project == "from-yml"
+    assert contract_yml.enforce_time_cap is False
+
+    # 3. config.yaml takes highest precedence over config.yml and config.json
+    (eval_dir / "config.yaml").write_text(
+        'schema_version: "3.0"\nproject: "from-yaml"\nharness_checks:\n  required_files:\n    - "AGENTS.md"\n  missing_file_penalty: 7.5\n',
+        encoding="utf-8",
+    )
+    contract_yaml = load_contract(eval_json)
+    assert contract_yaml.project == "from-yaml"
+    assert contract_yaml.enforce_time_cap is True
+    assert contract_yaml.harness_checks == HarnessChecks(
+        required_files=("AGENTS.md",),
+        missing_file_penalty=7.5,
+    )
+
+    # 4. YAML eval contract file also loads cleanly
+    eval_yaml = eval_dir / "eval.yaml"
+    eval_yaml.write_text(
+        '- question: "Q1?"\n  expected_answer: "A1."\n'
+        '- question: "Q2?"\n  expected_answer: "A2."\n'
+        '- question: "Q3?"\n  expected_answer: "A3."\n',
+        encoding="utf-8",
+    )
+    assert load_contract(eval_yaml).project == "from-yaml"
+
+    # 5. Malformed YAML raises SchemaValidationError
+    bad_yaml = tmp_path / "bad.yaml"
+    bad_yaml.write_text("schema_version: [unclosed", encoding="utf-8")
+    with pytest.raises(SchemaValidationError, match="Malformed YAML"):
+        load_config(bad_yaml)
+
+    # 6. Comment-only YAML config falls back cleanly to defaults
+    empty_yaml = tmp_path / "empty.yaml"
+    empty_yaml.write_text("# comment only\n", encoding="utf-8")
+    assert load_config(empty_yaml) == EvalConfig()
+
+    # 7. Legacy v2.0 contract overlays harness_checks and enforce_time_cap from config.yaml
+    legacy_dir = tmp_path / "legacy"
+    legacy_dir.mkdir()
+    legacy_eval = legacy_dir / "eval.json"
+    legacy_eval.write_text(json.dumps(sample_contract_dict()), encoding="utf-8")
+    (legacy_dir / "config.yaml").write_text(
+        'schema_version: "3.0"\nenforce_time_cap: false\nharness_checks:\n  required_files:\n    - "AGENTS.md"\n',
+        encoding="utf-8",
+    )
+    legacy_merged = load_contract(legacy_eval)
+    assert legacy_merged.project == "agent-cold-start"
+    assert legacy_merged.enforce_time_cap is False
+    assert legacy_merged.harness_checks.required_files == ("AGENTS.md",)

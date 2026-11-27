@@ -76,6 +76,8 @@ class EvaluationReport:
     question_results: tuple[QuestionResult, ...]
     unknown_answer_ids: tuple[str, ...] = ()
     passed: bool = True
+    missing_harness_files: tuple[str, ...] = ()
+    harness_penalty: float = 0.0
 
     @property
     def passing_threshold(self) -> float:

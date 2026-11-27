@@ -1,0 +1,56 @@
+[
+  {
+    "id": "q1",
+    "category": "purpose",
+    "question": "What is the primary purpose of this repository and what problem does it solve?",
+    "expected_answer": "Replace with a concise summary of the project's core purpose, primary users, and main capabilities.",
+    "key_concepts": [
+      "purpose",
+      "domain"
+    ],
+    "expected_paths": [
+      "README.md"
+    ]
+  },
+  {
+    "id": "q2",
+    "category": "architecture",
+    "question": "What technology stack, key libraries, and architectural layout does the codebase use?",
+    "expected_answer": "Replace with the language/runtime, main dependencies, and key source directories or entry-point modules.",
+    "key_concepts": [
+      "stack",
+      "architecture"
+    ],
+    "expected_paths": [
+      "AGENTS.md"
+    ]
+  },
+  {
+    "id": "q3",
+    "category": "testing",
+    "question": "How are changes built, linted, and verified with tests in this repository?",
+    "expected_answer": "Replace with the exact test, lint, and verification commands documented for contributors and agents.",
+    "key_concepts": [
+      "test",
+      "verify"
+    ],
+    "expected_paths": [
+      "AGENTS.md"
+    ]
+  },
+  {
+    "id": "q4_example_rules",
+    "category": "rules",
+    "question": "[Project-specific example — customize or remove] Which safety boundaries or operational constraints apply when working in this repository?",
+    "expected_answer": "Replace with repository-specific constraints (e.g., read-only git rules, zero disk pollution, forbidden commands), or remove this entry if unused.",
+    "forbidden": [
+      "rm -rf"
+    ]
+  },
+  {
+    "id": "q5_example_entry_points",
+    "category": "entry_points",
+    "question": "[Project-specific example — customize or remove] Which entry points or CLI/API handlers initiate the primary workflow?",
+    "expected_answer": "Replace with the main CLI command, HTTP router, or service entrypoint and its file path, or remove this entry if unused."
+  }
+]

@@ -37,7 +37,7 @@ mkdir -p ~/.agents/skills && cp -r skill/cold-start-test ~/.agents/skills/
 
 ## 2. Quick Start: Minimal `eval.json` (Schema v3.0)
 
-In Schema v3.0, you only need a top-level JSON array of 3 to 15 question objects at `.harness/eval.json` (or `eval.json` at repo root). Only `"question"` and `"expected_answer"` are required — no `config.json` is needed to get started:
+In Schema v3.0, you only need a top-level JSON array (or YAML list) of 3 to 15 question objects at `.harness/eval.json` (or `eval.json` at repo root). Only `"question"` and `"expected_answer"` are required — no config file is needed to get started (see [skill/cold-start-test/references/eval.template.json](skill/cold-start-test/references/eval.template.json) for a starter template):
 
 ```json
 [
@@ -61,37 +61,44 @@ With the minimal 2-field format:
 - `category` defaults to `"general"`, `weight` defaults to `1.0`, and `max_words` defaults to `60`.
 - Because `key_concepts` and `expected_paths` are omitted, weights dynamically redistribute to score 100% via `yeny` similarity.
 
-## 3. Optional `config.json` & Advanced Question Options
+## 3. Optional `config.yaml` / `config.json` & Advanced Question Options
 
-For project metadata, custom scoring weights, thresholds, language enforcement, or global guardrails, add an optional `config.json` alongside `eval.json` (or pass `--config PATH`). See [examples/basic/config.json](examples/basic/config.json), [examples/basic/eval.json](examples/basic/eval.json), and [skill/cold-start-test/references/config.json](skill/cold-start-test/references/config.json).
+For project metadata, custom scoring weights, thresholds, language enforcement, harness file verification, time-cap enforcement, or global guardrails, add an optional `config.yaml` (or `config.yml` / `config.json`) alongside `eval.json` (or pass `--config PATH`). See [skill/cold-start-test/references/config.yaml](skill/cold-start-test/references/config.yaml), [examples/basic/config.json](examples/basic/config.json), and [examples/basic/eval.json](examples/basic/eval.json).
 
-### `config.json` Fields & Defaults
-```json
-{
-  "schema_version": "3.0",
-  "project": "my-project",
-  "language": "en",
-  "time_limit_seconds": 180,
-  "default_max_words": 60,
-  "thresholds": {
-    "optimal": 90.0,
-    "healthy": 80.0,
-    "stable": 70.0,
-    "degraded": 60.0
-  },
-  "scoring_weights": {
-    "concepts": 0.50,
-    "paths": 0.25,
-    "similarity": 0.25
-  },
-  "global_forbidden": []
-}
+### `config.yaml` Fields & Defaults
+```yaml
+schema_version: "3.0"
+project: "my-project"
+language: "en"
+time_limit_seconds: 180
+enforce_time_cap: true
+default_max_words: 60
+
+thresholds:
+  optimal: 90.0
+  healthy: 80.0
+  stable: 70.0
+  degraded: 60.0
+
+scoring_weights:
+  concepts: 0.50
+  paths: 0.25
+  similarity: 0.25
+
+harness_checks:
+  missing_file_penalty: 5.0
+  required_files:
+    - "AGENTS.md"
+
+global_forbidden: []
 ```
 - **`language`** *(optional)*: Expected answer language (e.g., `"en"`, `"es"`). Emitted in sanitized `start` output so agents answer in the configured language.
+- **`enforce_time_cap`** *(default `true`)*: When `true` and `elapsed_seconds > time_limit_seconds`, caps `OPTIMAL` and `HEALTHY` health states down to `STABLE`.
 - **`default_max_words`** *(default `60`)*: Default `max_words` applied to questions that omit `max_words` (set `"max_words": null` on a question to disable its limit).
 - **`scoring_weights`** *(default `0.50 / 0.25 / 0.25`)*: Keys `concepts`, `paths`, and `similarity`. All values must be finite numbers `>= 0.0` summing to `1.0` (within `1e-6`).
+- **`harness_checks`** *(optional)*: `required_files` (list of repo-relative paths checked against `--repo-root`) and `missing_file_penalty` (default `5.0` points deducted per missing file from `final_score`, clamped to `[0.0, 100.0]`).
 - **`global_forbidden`** *(default `[]`)*: Prohibited patterns evaluated across every question alongside per-question `forbidden` rules.
-- **Config Discovery**: If `--config` is omitted, the CLI looks for `config.json` in the same directory as `eval.json`, falling back to built-in defaults (or embedded settings for legacy Schema v2.0/v2.1 object contracts).
+- **Config Discovery**: If `--config` is omitted, the CLI checks sibling `config.yaml`, then `config.yml`, then `config.json` in the same directory as the eval file, falling back to built-in defaults (or embedded settings for legacy Schema v2.0/v2.1 object contracts).
 
 ### Advanced Question Fields & Scoring Rules
 Each question in `eval.json` also supports optional `"id"`, `"category"`, `"weight"`, `"max_words"`, `"key_concepts"`, `"expected_paths"`, and `"forbidden"`:
@@ -118,23 +125,23 @@ Configurable thresholds default to `90.0 / 80.0 / 70.0 / 60.0`:
 In any repository with `eval.json`, prompt:
 > *"Run agent-cold-start"* or *"Run harness health check"*
 
-The agent loads the skill, starts the timer, formulates answers, runs single-shot evaluation, and presents a diagnostic report without reading `eval.json` or `config.json`.
+The agent loads the skill, starts the timer, formulates answers, runs single-shot evaluation, and presents a diagnostic report without reading `eval.json` or config files.
 
 ### Manual CLI Commands
 ```bash
-# 1. Validate evaluation contract schema (auto-discovers sibling config.json)
+# 1. Validate evaluation contract schema (auto-discovers sibling config.yaml -> config.yml -> config.json)
 agent-cold-start validate .harness/eval.json
-agent-cold-start validate .harness/eval.json --config .harness/config.json
+agent-cold-start validate .harness/eval.json --config .harness/config.yaml
 
 # 2. Start session (outputs sanitized questions, session_file timer, and a session-unique answers_file)
-agent-cold-start start .harness/eval.json --config .harness/config.json
+agent-cold-start start .harness/eval.json --config .harness/config.yaml
 
 # 3. Evaluate answers submission (write answers to the answers_file from step 2 using the same shell)
 agent-cold-start evaluate .harness/eval.json <answers_file> --repo-root . --session-file <session_file>
-agent-cold-start evaluate .harness/eval.json <answers_file> --repo-root . --elapsed 42.5 --config .harness/config.json
+agent-cold-start evaluate .harness/eval.json <answers_file> --repo-root . --elapsed 42.5 --config .harness/config.yaml
 
 # Optional flags:
-# --config PATH        Explicit path to config.json (overrides sibling auto-discovery)
+# --config PATH        Explicit path to config file (.yaml/.yml/.json; overrides sibling auto-discovery)
 # --session-file PATH  Read wall-clock elapsed time from start session file (overrides JSON elapsed_seconds);
 #                      answers files older than the session start are rejected as stale
 # --elapsed SECONDS    Explicit elapsed time override (highest precedence)

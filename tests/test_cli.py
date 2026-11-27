@@ -1008,3 +1008,80 @@ def test_cli_missing_explicit_config_returns_one(
     ):
         assert main(argv) == 1
         assert "Validation error: Config file not found" in capsys.readouterr().err
+
+
+def test_cli_yaml_config_harness_checks_and_time_cap(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    eval_dir = tmp_path / "harness"
+    eval_dir.mkdir()
+    eval_path = eval_dir / "eval.json"
+    eval_path.write_text(
+        json.dumps([
+            {"question": "Q1?", "expected_answer": "Alpha answer."},
+            {"question": "Q2?", "expected_answer": "Beta answer."},
+            {"question": "Q3?", "expected_answer": "Gamma answer."},
+        ]),
+        encoding="utf-8",
+    )
+    (eval_dir / "config.yaml").write_text(
+        'schema_version: "3.0"\n'
+        'project: "yaml-cli-proj"\n'
+        "time_limit_seconds: 60\n"
+        "enforce_time_cap: true\n"
+        "harness_checks:\n"
+        "  missing_file_penalty: 5.0\n"
+        "  required_files:\n"
+        '    - "AGENTS.md"\n',
+        encoding="utf-8",
+    )
+
+    assert main(["validate", str(eval_path)]) == 0
+    assert "Valid contract: yaml-cli-proj (3 questions, 60s limit)" in capsys.readouterr().out
+
+    assert main(["start", str(eval_path)]) == 0
+    start_out = capsys.readouterr().out
+    assert "harness_checks" not in start_out
+    assert "enforce_time_cap" not in start_out
+    start_data = json.loads(start_out)
+
+    answers_file = Path(start_data["answers_file"])
+    answers_file.write_text(
+        json.dumps({
+            "schema_version": "3.0",
+            "agent": "yaml-cli-agent",
+            "answers": [
+                {"id": "q1", "answer": "Alpha answer."},
+                {"id": "q2", "answer": "Beta answer."},
+                {"id": "q3", "answer": "Gamma answer."},
+            ],
+        }),
+        encoding="utf-8",
+    )
+
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    # AGENTS.md is intentionally absent -> -5.0 penalty; elapsed 90s > 60s -> capped at STABLE
+    try:
+        eval_code = main([
+            "evaluate",
+            str(eval_path),
+            str(answers_file),
+            "--repo-root",
+            str(repo_dir),
+            "--elapsed",
+            "90.0",
+            "--format",
+            "json",
+        ])
+        assert eval_code == 0
+        report = json.loads(capsys.readouterr().out)
+        assert report["project"] == "yaml-cli-proj"
+        assert report["missing_harness_files"] == ["AGENTS.md"]
+        assert report["harness_penalty"] == 5.0
+        assert report["time_passed"] is False
+        assert report["health_status"] == "STABLE"
+    finally:
+        Path(start_data["session_file"]).unlink(missing_ok=True)
+        answers_file.unlink(missing_ok=True)

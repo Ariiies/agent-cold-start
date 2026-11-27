@@ -130,21 +130,21 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="subcommand", help="Available subcommands")
 
     # validate
-    p_val = subparsers.add_parser("validate", help="Validate an evaluation contract JSON")
-    p_val.add_argument("baseline_path", help="Path to eval.json")
+    p_val = subparsers.add_parser("validate", help="Validate an evaluation contract (.json/.yaml/.yml)")
+    p_val.add_argument("baseline_path", help="Path to eval contract (.json, .yaml, or .yml)")
     p_val.add_argument(
         "--config",
         default=None,
-        help="Optional path to config.json (defaults to config.json next to eval.json)",
+        help="Optional path to config file (defaults to sibling config.yaml, config.yml, or config.json)",
     )
 
     # start
     p_start = subparsers.add_parser("start", help="Start evaluation session and get sanitized questions")
-    p_start.add_argument("baseline_path", help="Path to eval.json")
+    p_start.add_argument("baseline_path", help="Path to eval contract (.json, .yaml, or .yml)")
     p_start.add_argument(
         "--config",
         default=None,
-        help="Optional path to config.json (defaults to config.json next to eval.json)",
+        help="Optional path to config file (defaults to sibling config.yaml, config.yml, or config.json)",
     )
     p_start.add_argument(
         "--session-file",
@@ -154,12 +154,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     # evaluate
     p_eval = subparsers.add_parser("evaluate", help="Evaluate agent answers against evaluation contract")
-    p_eval.add_argument("baseline_path", help="Path to eval.json")
+    p_eval.add_argument("baseline_path", help="Path to eval contract (.json, .yaml, or .yml)")
     p_eval.add_argument("answers_path", help="Path to answers.json")
     p_eval.add_argument(
         "--config",
         default=None,
-        help="Optional path to config.json (defaults to config.json next to eval.json)",
+        help="Optional path to config file (defaults to sibling config.yaml, config.yml, or config.json)",
     )
     p_eval.add_argument(
         "--repo-root",
