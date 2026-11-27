@@ -53,7 +53,9 @@ Write JSON to `<answers_file>` via shell, then verify with `test -s <answers_fil
 Apply these **4 Strict Answer Rules**:
 - **Answer Language:** If `start` outputs a `language` field, write all answers in that language.
 - **Exact Relative Paths:** Explicitly cite the exact repository-relative file paths consulted to answer each question (forward slashes with extensions, e.g., `src/app/service.py`, no leading `./`, no bare `Class::method`).
-- **Evidence-Constrained Phrasing:** Ground every claim strictly in files you read. Never invent facts, symbols, or commands, and never write prohibited or deprecated commands (even in negation). If documentation or evidence for a question is missing, explicitly state that it is undocumented or absent rather than guessing.
+- **Evidence-Constrained Phrasing:** Ground every claim strictly in files you read; if evidence or documentation is missing, explicitly state it is undocumented rather than guessing.
+  - **Destructive shell/git commands** (e.g., `rm -rf`, `git push`, `git commit`, `migrate:fresh`): never write or suggest these, even in negation.
+  - **Legitimate domain/application commands** asked about by a question (e.g., CLI subcommands, scheduler/Artisan commands such as `schedule:run` or `crm:dispatch-leads`): name them accurately when describing repository rules, workflows, or constraints, without executing them.
 - **Word Budget:** Stay ~5 words under `max_words`; ignore the limit when `max_words` is `null`.
 
 ### 5. Single-Shot Submission & Evaluation
