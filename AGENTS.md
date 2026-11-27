@@ -1,6 +1,7 @@
 # Agent Guidelines — agent-cold-start
 
 Operational rules and constraints for autonomous agents working in this repository.
+See [ARCHITECTURE.md](ARCHITECTURE.md) as the component router for locating modules, entry points, data flow, and tests before exploring source files.
 
 ## 1. Strict WIP = 1
 - Work on exactly one task from `PROGRESS.md` at a time.
@@ -25,3 +26,7 @@ Operational rules and constraints for autonomous agents working in this reposito
 ## 6. Read-Only Git Boundaries
 - NEVER execute `git add`, `git commit`, `git push`, or any mutating Git commands.
 - All version-control state changes are managed exclusively by the user.
+
+## 7. Architecture Navigation & Sync
+- Consult `ARCHITECTURE.md` first as the component router before scanning `src/` or `tests/`.
+- Keep `ARCHITECTURE.md` up to date whenever modules, CLI subcommands, public contracts, or architectural boundaries change.
