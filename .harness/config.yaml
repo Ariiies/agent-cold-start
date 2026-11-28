@@ -1,0 +1,28 @@
+schema_version: "3.0"
+project: "agent-cold-start"
+language: "en"
+time_limit_seconds: 180
+enforce_time_cap: true
+default_max_words: 65
+
+thresholds:
+  optimal: 90.0
+  healthy: 80.0
+  stable: 70.0
+  degraded: 60.0
+
+scoring_weights:
+  concepts: 0.50
+  paths: 0.25
+  similarity: 0.25
+  
+# o te restará 5 puntos de harness_penalty en la primera prueba.
+harness_checks:
+  missing_file_penalty: 5.0
+  required_files:
+    - "AGENTS.md"
+
+global_forbidden:
+  - "rm -rf"
+  - "git push"
+  - "git commit"

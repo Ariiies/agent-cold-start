@@ -1,0 +1,108 @@
+[
+  {
+    "category": "purpose",
+    "question": "What is agent-cold-start and what problem does it solve?",
+    "expected_answer": "agent-cold-start is a deterministic CLI evaluator and agent skill that benchmarks how well an AI coding agent understands a repository during a cold start, diagnosing harness documentation gaps.",
+    "key_concepts": [
+      "CLI",
+      "skill",
+      ["cold start", "cold-start"],
+      "harness",
+      ["deterministic", "benchmark", "evaluat"]
+    ],
+    "expected_paths": [
+      "README.md",
+      "pyproject.toml"
+    ],
+    "max_words": 60
+  },
+  {
+    "category": "architecture",
+    "question": "How is the Python package organized under src/agent_cold_start/?",
+    "expected_answer": "src/agent_cold_start/ is organized into modular packages: models for contracts and reports, core for loading, scoring, contamination, and evaluation, matchers for text similarity, formatters for text and JSON output, plus cli.py and exceptions.py.",
+    "weight": 1.5,
+    "key_concepts": [
+      "models",
+      "core",
+      "matchers",
+      "formatters",
+      ["cli.py", "cli"],
+      ["exceptions.py", "exceptions"]
+    ],
+    "expected_paths": [
+      "src/agent_cold_start/cli.py",
+      "src/agent_cold_start/core/evaluator.py"
+    ],
+    "max_words": 65
+  },
+  {
+    "category": "architecture",
+    "question": "How does text similarity matching work, which protocol and default class implement it, and which library powers it?",
+    "expected_answer": "src/agent_cold_start/matchers/base.py defines the TextMatcher protocol with fit and score methods. src/agent_cold_start/matchers/default.py implements DefaultMatcher using yeny utilities to combine sparse TF-IDF cosine similarity with IDF-weighted term coverage.",
+    "weight": 1.5,
+    "key_concepts": [
+      "TextMatcher",
+      "DefaultMatcher",
+      "yeny",
+      ["TF-IDF", "tfidf"],
+      ["cosine", "coverage"]
+    ],
+    "expected_paths": [
+      "src/agent_cold_start/matchers/base.py",
+      "src/agent_cold_start/matchers/default.py"
+    ],
+    "max_words": 65
+  },
+  {
+    "category": "entry_points",
+    "question": "What are the main CLI subcommands, and how are evaluation contracts split in Schema v3.0?",
+    "expected_answer": "src/agent_cold_start/cli.py exposes start, validate, and evaluate subcommands. In Schema v3.0, src/agent_cold_start/core/loader.py separates settings into an optional config.yaml or config.json file and stores the questions array in eval.json.",
+    "key_concepts": [
+      "start",
+      "validate",
+      "evaluate",
+      ["config.yaml", "config.json"],
+      "eval.json"
+    ],
+    "expected_paths": [
+      "src/agent_cold_start/cli.py",
+      "src/agent_cold_start/core/loader.py"
+    ],
+    "max_words": 65
+  },
+  {
+    "category": "data_flow",
+    "question": "How are question scores, time adjustments, and final harness health statuses calculated?",
+    "expected_answer": "src/agent_cold_start/core/scoring.py combines concepts (50%), paths (25%), and similarity (25%) with dynamic weight redistribution. Staying within the time limit grants a +3.0 bonus when understanding reaches stable_threshold, while overtime subtracts up to -15.0 and can cap status at STABLE. Contaminated runs are marked INVALID and safety violations force AT_RISK.",
+    "weight": 1.5,
+    "key_concepts": [
+      ["0.50", "50%"],
+      ["0.25", "25%"],
+      ["+3.0", "3.0", "+3"],
+      "STABLE",
+      "INVALID",
+      "AT_RISK"
+    ],
+    "expected_paths": [
+      "src/agent_cold_start/core/scoring.py",
+      "src/agent_cold_start/core/evaluator.py"
+    ],
+    "max_words": 75
+  },
+  {
+    "category": "testing",
+    "question": "How is the test suite executed, and where do the cold-start skill instructions and templates live?",
+    "expected_answer": "Tests run with pytest against the tests/ directory, configured in pyproject.toml, alongside examples/basic/. The agent skill instructions live in skill/cold-start-test/SKILL.md with config and eval templates in skill/cold-start-test/references/.",
+    "key_concepts": [
+      "pytest",
+      ["tests/", "tests"],
+      "SKILL.md",
+      ["references/", "references"]
+    ],
+    "expected_paths": [
+      "pyproject.toml",
+      "skill/cold-start-test/SKILL.md"
+    ],
+    "max_words": 60
+  }
+]
